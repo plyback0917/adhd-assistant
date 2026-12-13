@@ -28,8 +28,11 @@ struct HubClient {
 
     func todaysPlan() async throws -> String {
         var req = URLRequest(url: baseURL.appendingPathComponent("plan/today"))
+        // A local model can take a minute or two when it is busy.
+        req.timeoutInterval = 300
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        let (data, _) = try await session.data(for: req)
+        let (data, resp) = try await session.data(for: req)
+        guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
         struct Plan: Decodable { let plan: String }
         return try JSONDecoder().decode(Plan.self, from: data).plan
     }

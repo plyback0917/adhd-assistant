@@ -50,6 +50,9 @@ final class CaptureEngine: ObservableObject {
     @Published private(set) var isPaused = false
     @Published private(set) var statusLine = "Starting…"
     @Published private(set) var lastError: String?
+    /// Kept here, not in the view, so the plan is still there when the menu is reopened.
+    @Published private(set) var plan = ""
+    @Published private(set) var isLoadingPlan = false
 
     private let settings: AppSettings
     private var pausedUntil: Date?
@@ -85,6 +88,17 @@ final class CaptureEngine: ObservableObject {
         // Never back-fill what happened while paused.
         lastSync = Date()
         statusLine = "Capture on"
+    }
+
+    func loadPlan() async {
+        guard !isLoadingPlan else { return }
+        isLoadingPlan = true
+        defer { isLoadingPlan = false }
+        do {
+            plan = try await hub.todaysPlan()
+        } catch {
+            plan = "Couldn't get the plan: \(error.localizedDescription). Is the hub running?"
+        }
     }
 
     func tick() async {

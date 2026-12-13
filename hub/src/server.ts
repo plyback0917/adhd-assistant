@@ -81,18 +81,24 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
     return { ok: true };
   });
 
-  app.get("/plan/today", async () => {
+  // Repeated clicks share one plan; a fresh plan is written at most every 10 minutes.
+  let planCache: { at: number; plan: Promise<string> } | null = null;
+  app.get("/plan/today", async (req) => {
+    const fresh = (req.query as { fresh?: string }).fresh === "1";
+    if (!fresh && planCache && Date.now() - planCache.at < 10 * 60_000) return { plan: await planCache.plan };
     const since = new Date(Date.now() - 24 * 3600_000).toISOString();
     const recent = store
       .recentEvents(since, 40)
       .map((e) => `${e.occurred_at} ${e.app ?? e.source}: ${e.window ?? ""}`.trim());
-    const plan = await llm.plan({
+    const plan = llm.plan({
       now: new Date().toISOString(),
       timezone: config.timezone,
       tasks: store.openTasks().map((t) => ({ ...t, resume: store.latestResumePoint(t.id) })),
       recentActivity: recent,
     });
-    return { plan };
+    planCache = { at: Date.now(), plan };
+    plan.catch(() => (planCache = null));
+    return { plan: await plan };
   });
 
   app.post("/sync/moodle", async (_req, reply) => {

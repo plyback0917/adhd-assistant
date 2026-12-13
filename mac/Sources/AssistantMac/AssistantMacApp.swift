@@ -22,7 +22,6 @@ struct AssistantMacApp: App {
 
 struct MenuContent: View {
     @ObservedObject var engine: CaptureEngine
-    @State private var plan: String = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -39,11 +38,15 @@ struct MenuContent: View {
                 Button("Pause until tomorrow") { engine.pauseUntilTomorrow() }
             }
             Divider()
-            Button("Show today's plan") {
-                Task { plan = (try? await engine.hub.todaysPlan()) ?? "Couldn't reach the hub." }
+            Button(engine.isLoadingPlan ? "Writing your plan…" : "Show today's plan") {
+                Task { await engine.loadPlan() }
             }
-            if !plan.isEmpty {
-                ScrollView { Text(plan).font(.body).textSelection(.enabled) }
+            .disabled(engine.isLoadingPlan)
+            if engine.isLoadingPlan {
+                ProgressView().controlSize(.small)
+            }
+            if !engine.plan.isEmpty {
+                ScrollView { Text(engine.plan).font(.body).textSelection(.enabled) }
                     .frame(maxHeight: 260)
             }
             Divider()

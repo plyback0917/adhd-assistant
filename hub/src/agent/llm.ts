@@ -29,11 +29,35 @@ export function ollamaLlm(baseUrl: string, triageModel: string, planModel: strin
   const triageSchema = z.toJSONSchema(TriageResult);
 
   // One request at a time: a laptop model is faster run in series than all at once.
-  let queue: Promise<unknown> = Promise.resolve();
-  function chat(model: string, system: string, user: string, format?: unknown, numPredict = 1024): Promise<string> {
-    const run = queue.then(() => chatNow(model, system, user, format, numPredict));
-    queue = run.catch(() => undefined);
-    return run;
+  // Urgent jobs (the plan someone is waiting for) jump ahead of background triage.
+  const urgent: Array<() => Promise<void>> = [];
+  const background: Array<() => Promise<void>> = [];
+  let running = false;
+  async function drain() {
+    if (running) return;
+    running = true;
+    try {
+      for (let job = urgent.shift() ?? background.shift(); job; job = urgent.shift() ?? background.shift()) {
+        await job();
+      }
+    } finally {
+      running = false;
+    }
+  }
+  function chat(
+    model: string,
+    system: string,
+    user: string,
+    format?: unknown,
+    numPredict = 1024,
+    priority: "urgent" | "background" = "background",
+  ): Promise<string> {
+    return new Promise((resolve, reject) => {
+      (priority === "urgent" ? urgent : background).push(() =>
+        chatNow(model, system, user, format, numPredict).then(resolve, reject),
+      );
+      void drain();
+    });
   }
 
   async function chatNow(model: string, system: string, user: string, format?: unknown, numPredict = 1024): Promise<string> {
@@ -66,7 +90,7 @@ export function ollamaLlm(baseUrl: string, triageModel: string, planModel: strin
       const parsed = TriageResult.safeParse(JSON.parse(raw));
       return parsed.success ? parsed.data : null;
     },
-    plan: (input) => chat(planModel, PLAN_SYSTEM, buildPlanPrompt(input), undefined, 600),
+    plan: (input) => chat(planModel, PLAN_SYSTEM, buildPlanPrompt(input), undefined, 600, "urgent"),
   };
 }
 
