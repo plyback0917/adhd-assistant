@@ -1,0 +1,60 @@
+import ical, { type VEvent } from "node-ical";
+import type { Store } from "../db.js";
+
+export interface Deadline {
+  uid: string;
+  title: string;
+  course: string | null;
+  due_at: string; // ISO 8601, UTC
+  description: string | null;
+  url: string | null;
+}
+
+/**
+ * Parse a Moodle (QMplus) calendar export. Moodle puts the course short name in
+ * CATEGORIES and the activity name in SUMMARY, e.g. "ECS essay is due".
+ */
+export function parseMoodleIcal(text: string): Deadline[] {
+  const parsed = ical.sync.parseICS(text);
+  const out: Deadline[] = [];
+  for (const item of Object.values(parsed)) {
+    if (!item || item.type !== "VEVENT") continue;
+    const ev = item as VEvent;
+    const when = ev.end ?? ev.start;
+    if (!when) continue;
+    const categories = (ev as unknown as { categories?: string[] }).categories;
+    const description = typeof ev.description === "string" ? ev.description.trim() || null : null;
+    const urlField = (ev as unknown as { url?: unknown }).url;
+    out.push({
+      uid: String(ev.uid),
+      title: cleanTitle(String(ev.summary ?? "Untitled")),
+      course: categories?.[0] ?? null,
+      due_at: new Date(when as Date).toISOString(),
+      description,
+      url: typeof urlField === "string" ? urlField : null,
+    });
+  }
+  return out.sort((a, b) => a.due_at.localeCompare(b.due_at));
+}
+
+function cleanTitle(s: string) {
+  return s.replace(/\s+is due$/i, "").replace(/\s+should be completed$/i, "").trim();
+}
+
+/** Fetch the private iCal link and upsert every deadline as a task. Returns how many were synced. */
+export async function syncMoodle(store: Store, icalUrl: string, fetchImpl: typeof fetch = fetch) {
+  const res = await fetchImpl(icalUrl);
+  if (!res.ok) throw new Error(`Moodle calendar fetch failed: HTTP ${res.status}`);
+  const deadlines = parseMoodleIcal(await res.text());
+  for (const d of deadlines) {
+    store.upsertTask({
+      title: d.course ? `${d.course}: ${d.title}` : d.title,
+      due_at: d.due_at,
+      source: "moodle",
+      source_ref: `moodle:${d.uid}`,
+      notes: d.description,
+      url: d.url,
+    });
+  }
+  return deadlines.length;
+}
