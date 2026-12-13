@@ -46,8 +46,8 @@ struct MenuContent: View {
                 ProgressView().controlSize(.small)
             }
             if !engine.plan.isEmpty {
-                ScrollView { Text(engine.plan).font(.body).textSelection(.enabled) }
-                    .frame(maxHeight: 260)
+                ScrollView { PlanView(text: engine.plan) }
+                    .frame(maxHeight: 320)
             }
             Divider()
             SettingsLink { Text("Settings…") }
@@ -99,5 +99,56 @@ struct MenuButtonStyle: ButtonStyle {
                 .contentShape(Rectangle())
                 .onHover { hovering = $0 }
         }
+    }
+}
+
+/// Lays out the plan text: section headings, numbered tasks, indented "First step" lines.
+/// Tolerates stray Markdown (**bold**, # headings) from the model.
+struct PlanView: View {
+    let text: String
+
+    private enum Line { case heading(String), item(String), step(String), body(String) }
+
+    private var lines: [Line] {
+        text.split(whereSeparator: \.isNewline).compactMap { raw in
+            var line = raw.trimmingCharacters(in: .whitespaces)
+            line = line.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "__", with: "")
+            while line.hasPrefix("#") { line.removeFirst() }
+            line = line.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty { return nil }
+            let lower = line.lowercased()
+            if line == line.uppercased(), line.count <= 30, line.rangeOfCharacter(from: .letters) != nil {
+                return .heading(line.trimmingCharacters(in: CharacterSet(charactersIn: ":")))
+            }
+            if lower.hasPrefix("first step") { return .step(line) }
+            if let first = line.first, first.isNumber || line.hasPrefix("- ") || line.hasPrefix("• ") {
+                return .item(line.hasPrefix("- ") || line.hasPrefix("• ") ? "•" + line.dropFirst(1) : line)
+            }
+            return .body(line)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+                switch line {
+                case .heading(let t):
+                    Text(t.capitalized)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.top, index == 0 ? 0 : 8)
+                case .item(let t):
+                    Text(t).font(.body.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+                case .step(let t):
+                    Text(t).font(.callout).foregroundStyle(.secondary)
+                        .padding(.leading, 16).fixedSize(horizontal: false, vertical: true)
+                case .body(let t):
+                    Text(t).font(.callout).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .textSelection(.enabled)
+        .padding(.vertical, 4)
     }
 }
