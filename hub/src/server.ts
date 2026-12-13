@@ -4,19 +4,123 @@ import { config } from "./config.js";
 import { openDb } from "./db.js";
 import { syncMoodle } from "./connectors/moodle.js";
 import { type Llm, defaultLlm } from "./agent/llm.js";
+import { applyTriage } from "./agent/apply-triage.js";
+import { friendlyTime } from "./agent/plan.js";
+import { GoogleAuth } from "./connectors/google/auth.js";
+import { gmailConnector } from "./connectors/google/gmail.js";
+import { calendarConnector } from "./connectors/google/calendar.js";
+import { driveConnector } from "./connectors/google/drive.js";
+import { Alerts, type Notifier, noNotifier, osascriptNotifier } from "./sync/alerts.js";
+import { Scheduler } from "./sync/scheduler.js";
+import { drainMailTriage } from "./sync/triage-worker.js";
 
-export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm()) {
+export interface ServerOptions {
+  googleAuth?: GoogleAuth;
+  notifier?: Notifier;
+  now?: () => Date;
+}
+
+function isLoopback(ip: string) {
+  return ip === "127.0.0.1" || ip === "::1" || ip === "::ffff:127.0.0.1";
+}
+
+export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm(), opts: ServerOptions = {}) {
   const app = Fastify({ logger: true });
+  const now = opts.now ?? (() => new Date());
+  const googleAuth =
+    opts.googleAuth ??
+    new GoogleAuth({
+      clientId: config.googleClientId,
+      clientSecret: config.googleClientSecret,
+      tokenPath: config.googleTokenPath,
+    });
+  const alerts = new Alerts(
+    store,
+    opts.notifier ?? (config.alertNotify === "osascript" ? osascriptNotifier : noNotifier),
+    () => config.timezone,
+    now,
+  );
+  const scheduler = new Scheduler(
+    [
+      gmailConnector(googleAuth, {
+        intervalMs: config.gmailPollMinutes * 60_000,
+        universityDomains: config.universityDomains,
+      }),
+      calendarConnector(googleAuth, { intervalMs: config.calendarPollMinutes * 60_000, timezone: () => config.timezone }),
+      driveConnector(googleAuth, { intervalMs: config.drivePollMinutes * 60_000 }),
+    ],
+    { store, alerts, now, log: { info: (m) => app.log.info(m), warn: (o, m) => app.log.warn(o, m) } },
+    async (id) => {
+      if (id === "google.gmail") await drainMailTriage(store, llm, alerts, config.gmailTriagePerPoll, now);
+    },
+  );
+  /** Raises one "reconnect Google" alert when the saved sign-in stops working. */
+  const checkGoogleAuth = () => {
+    if (googleAuth.status() === "reauth") {
+      alerts.raise({
+        kind: "auth",
+        severity: "high",
+        title: "Reconnect Google",
+        body: "Google sign-in expired, so mail and calendar are not being checked. Open the assistant menu to reconnect.",
+        url: `http://127.0.0.1:${config.port}/auth/google/start`,
+        dedupe_key: `auth:google:${now().toISOString().slice(0, 10)}`,
+      });
+    }
+  };
 
   // Every route needs the shared token, so only your own devices can talk to the hub.
+  // Google sign-in pages are opened in a browser (which can't send the token), so they
+  // are allowed without it, but only from this Mac itself.
   app.addHook("onRequest", async (req, reply) => {
     if (req.url === "/health") return;
+    if (req.url.startsWith("/auth/google/")) {
+      if (!isLoopback(req.ip)) return reply.code(403).send({ error: "only from this Mac" });
+      return;
+    }
     if (!config.hubToken || req.headers.authorization !== `Bearer ${config.hubToken}`) {
       return reply.code(401).send({ error: "unauthorized" });
     }
   });
 
-  app.get("/health", async () => ({ ok: true }));
+  app.get("/health", async () => ({ ok: true, google: googleAuth.status() }));
+
+  const redirectUri = () => `http://127.0.0.1:${config.port}/auth/google/callback`;
+  const page = (title: string, text: string) =>
+    `<!doctype html><meta charset="utf-8"><title>${title}</title>` +
+    `<body style="font:16px -apple-system,sans-serif;max-width:32em;margin:4em auto;line-height:1.5">` +
+    `<h2>${title}</h2><p>${text}</p></body>`;
+
+  app.get("/auth/google/start", async (_req, reply) => {
+    if (!googleAuth.configured) {
+      return reply
+        .code(400)
+        .type("text/html")
+        .send(page("Google is not set up", "GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are missing from hub/.env."));
+    }
+    return reply.redirect(googleAuth.startUrl(redirectUri()));
+  });
+
+  app.get("/auth/google/callback", async (req, reply) => {
+    const q = req.query as { state?: string; code?: string; error?: string };
+    if (q.error || !q.code || !q.state) {
+      return reply.code(400).type("text/html").send(page("Not connected", `Google said: ${escapeHtml(q.error ?? "no code")}.`));
+    }
+    try {
+      await googleAuth.finish(q.state, q.code);
+    } catch (err) {
+      return reply.code(400).type("text/html").send(page("Not connected", escapeHtml((err as Error).message)));
+    }
+    store.resolveAlert(`auth:google:${now().toISOString().slice(0, 10)}`);
+    void scheduler.runAll();
+    return reply
+      .type("text/html")
+      .send(
+        page(
+          "Google connected",
+          "The assistant can now read your Gmail, Calendar and Drive file list (read-only). It checks them in the background. You can close this tab.",
+        ),
+      );
+  });
 
   const EventBody = z.object({
     source: z.string().min(1),
@@ -41,15 +145,7 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
         .then((t) => {
           if (!t) return;
           store.setTriage(id, t);
-          for (const task of t.tasks) {
-            store.upsertTask({
-              title: task.title,
-              due_at: task.due_at,
-              source: e.source,
-              source_ref: `event:${id}:${task.title}`,
-              notes: task.evidence,
-            });
-          }
+          applyTriage(store, t, { source: e.source, url: e.url ?? null });
         })
         .catch((err) => app.log.error({ err, id }, "triage failed"));
     }
@@ -90,11 +186,29 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
     const recent = store
       .recentEvents(since, 40)
       .map((e) => `${e.occurred_at} ${e.app ?? e.source}: ${e.window ?? ""}`.trim());
+    const tz = config.timezone;
+    const nowDate = now();
+    const schedule = store
+      .eventsBetween(nowDate.toISOString(), new Date(nowDate.getTime() + 36 * 3600_000).toISOString(), 12)
+      .map(
+        (e) =>
+          `${e.all_day ? `${friendlyTime(e.starts_at!, tz).split(",")[0]} (all day)` : friendlyTime(e.starts_at!, tz)} ${e.title}` +
+          (e.location ? ` @ ${e.location}` : ""),
+      );
+    const attention = store
+      .listAlerts(true, 5)
+      .map((a) => `${a.title}${a.body ? ` (${a.body.slice(0, 120)})` : ""}`);
+    const recentFiles = store
+      .recentFiles(5)
+      .map((f) => `${f.title} (${f.status === "shared" ? `shared by ${f.sender ?? "someone"}` : "you edited"})`);
     const plan = llm.plan({
-      now: new Date().toISOString(),
-      timezone: config.timezone,
+      now: nowDate.toISOString(),
+      timezone: tz,
       tasks: store.openTasks().map((t) => ({ ...t, resume: store.latestResumePoint(t.id) })),
       recentActivity: recent,
+      schedule,
+      attention,
+      recentFiles,
     });
     planCache = { at: Date.now(), plan };
     plan.catch(() => (planCache = null));
@@ -106,12 +220,52 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
     return { synced: await syncMoodle(store, config.moodleIcalUrl) };
   });
 
-  return { app, store, llm };
+  app.get("/alerts", async (req) => {
+    const unseen = (req.query as { unseen?: string }).unseen === "1";
+    return store.listAlerts(unseen);
+  });
+
+  app.post("/alerts/:id/seen", async (req) => {
+    store.markAlertSeen(Number((req.params as { id: string }).id));
+    return { ok: true };
+  });
+
+  app.post("/alerts/seen-all", async () => {
+    store.markAllAlertsSeen();
+    return { ok: true };
+  });
+
+  app.get("/schedule", async (req) => {
+    const days = Math.min(14, Math.max(1, Number((req.query as { days?: string }).days ?? 2)));
+    const from = now();
+    return store.eventsBetween(from.toISOString(), new Date(from.getTime() + days * 86400_000).toISOString(), 100).map((e) => ({
+      title: e.title,
+      starts_at: e.starts_at,
+      ends_at: e.ends_at,
+      all_day: Boolean(e.all_day),
+      location: e.location,
+      url: e.url,
+    }));
+  });
+
+  app.post("/sync/google", async (_req, reply) => {
+    if (!googleAuth.connected) return reply.code(400).send({ error: `Google is ${googleAuth.status()}` });
+    await scheduler.runAll();
+    return { status: scheduler.snapshot() };
+  });
+
+  app.get("/sync/status", async () => ({ google: googleAuth.status(), connectors: scheduler.snapshot() }));
+
+  return { app, store, llm, scheduler, alerts, googleAuth, checkGoogleAuth };
 }
 
-// Start the server and the QMplus poller when run directly.
+function escapeHtml(s: string) {
+  return s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+}
+
+// Start the server, the QMplus poller and the account sync when run directly.
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const { app, store, llm } = buildServer();
+  const { app, store, llm, scheduler, alerts, checkGoogleAuth } = buildServer();
   if (config.moodleIcalUrl) {
     const poll = () =>
       syncMoodle(store, config.moodleIcalUrl)
@@ -122,4 +276,12 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   }
   app.log.info(`Model provider: ${llm.name}`);
   await app.listen({ port: config.port, host: "0.0.0.0" });
+  scheduler.start();
+  // Every minute: retry notifications held back by quiet hours or the rate limit,
+  // flag tasks due today, and notice an expired Google sign-in.
+  setInterval(() => {
+    checkGoogleAuth();
+    alerts.checkDueToday();
+    void alerts.flush();
+  }, 60_000);
 }

@@ -70,7 +70,123 @@ CREATE TABLE IF NOT EXISTS resume_points (
   summary TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS resume_task ON resume_points(task_id, captured_at);
+
+-- Cursors and small state for background sync (e.g. Gmail historyId).
+CREATE TABLE IF NOT EXISTS sync_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+
+-- Things pulled from connected accounts: mail, calendar events, files.
+CREATE TABLE IF NOT EXISTS items (
+  id INTEGER PRIMARY KEY,
+  provider TEXT NOT NULL,   -- google, microsoft
+  kind TEXT NOT NULL,       -- mail, event, file
+  ext_id TEXT NOT NULL,
+  thread_id TEXT,
+  title TEXT NOT NULL,
+  sender TEXT, snippet TEXT, body TEXT, url TEXT,
+  occurred_at TEXT NOT NULL,
+  starts_at TEXT, ends_at TEXT, all_day INTEGER, location TEXT, status TEXT,
+  fingerprint TEXT,
+  labels TEXT,
+  verdict TEXT,             -- skip, triage, urgent
+  rule TEXT,
+  triage TEXT, triaged_at TEXT,
+  meta TEXT,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  UNIQUE(provider, kind, ext_id)
+);
+CREATE INDEX IF NOT EXISTS items_event ON items(kind, starts_at);
+CREATE INDEX IF NOT EXISTS items_pending ON items(kind, verdict, triaged_at, occurred_at);
+
+CREATE TABLE IF NOT EXISTS alerts (
+  id INTEGER PRIMARY KEY,
+  kind TEXT NOT NULL,       -- travel, security, money, expiry, deadline, calendar, triage, due, auth
+  severity TEXT NOT NULL,   -- high, normal
+  title TEXT NOT NULL,
+  body TEXT, url TEXT,
+  item_id INTEGER,
+  dedupe_key TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  notified_at TEXT,
+  seen_at TEXT
+);
 `;
+
+export type ItemKind = "mail" | "event" | "file";
+
+export interface ItemInput {
+  provider: string;
+  kind: ItemKind;
+  ext_id: string;
+  thread_id?: string | null;
+  title: string;
+  sender?: string | null;
+  snippet?: string | null;
+  body?: string | null;
+  url?: string | null;
+  occurred_at: string;
+  starts_at?: string | null;
+  ends_at?: string | null;
+  all_day?: boolean | null;
+  location?: string | null;
+  status?: string | null;
+  fingerprint?: string | null;
+  labels?: string[] | null;
+  verdict?: string | null;
+  rule?: string | null;
+  meta?: unknown;
+}
+
+export interface Item {
+  id: number;
+  provider: string;
+  kind: ItemKind;
+  ext_id: string;
+  thread_id: string | null;
+  title: string;
+  sender: string | null;
+  snippet: string | null;
+  body: string | null;
+  url: string | null;
+  occurred_at: string;
+  starts_at: string | null;
+  ends_at: string | null;
+  all_day: number | null;
+  location: string | null;
+  status: string | null;
+  fingerprint: string | null;
+  labels: string | null;
+  verdict: string | null;
+  rule: string | null;
+  triage: string | null;
+  triaged_at: string | null;
+  meta: string | null;
+}
+
+export interface AlertInput {
+  kind: string;
+  severity: "high" | "normal";
+  title: string;
+  body?: string | null;
+  url?: string | null;
+  item_id?: number | null;
+  dedupe_key: string;
+  /** Store without ever notifying (e.g. old mail found during the first sync). */
+  silent?: boolean;
+}
+
+export interface Alert {
+  id: number;
+  kind: string;
+  severity: "high" | "normal";
+  title: string;
+  body: string | null;
+  url: string | null;
+  item_id: number | null;
+  dedupe_key: string;
+  created_at: string;
+  notified_at: string | null;
+  seen_at: string | null;
+}
 
 export function openDb(file: string) {
   if (file !== ":memory:") fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -155,6 +271,174 @@ export class Store {
       )
       .run({ ...p, context: JSON.stringify(p.context) });
     return Number(r.lastInsertRowid);
+  }
+
+  getState(key: string): string | null {
+    const row = this.db.prepare(`SELECT value FROM sync_state WHERE key=?`).get(key) as { value: string } | undefined;
+    return row?.value ?? null;
+  }
+
+  setState(key: string, value: string) {
+    this.db
+      .prepare(`INSERT INTO sync_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`)
+      .run(key, value);
+  }
+
+  deleteState(key: string) {
+    this.db.prepare(`DELETE FROM sync_state WHERE key=?`).run(key);
+  }
+
+  getItem(provider: string, kind: ItemKind, extId: string): Item | null {
+    return (
+      (this.db
+        .prepare(`SELECT * FROM items WHERE provider=? AND kind=? AND ext_id=?`)
+        .get(provider, kind, extId) as Item | undefined) ?? null
+    );
+  }
+
+  /**
+   * Insert or refresh an item. Triage results, verdicts and rules already stored are kept
+   * unless the new input sets them. Returns the row before and after.
+   */
+  upsertItem(i: ItemInput): { item: Item; previous: Item | null } {
+    const previous = this.getItem(i.provider, i.kind, i.ext_id);
+    const row = {
+      thread_id: null,
+      sender: null,
+      snippet: null,
+      body: null,
+      url: null,
+      starts_at: null,
+      ends_at: null,
+      location: null,
+      status: null,
+      fingerprint: null,
+      verdict: null,
+      rule: null,
+      ...i,
+      all_day: i.all_day == null ? null : i.all_day ? 1 : 0,
+      labels: i.labels ? JSON.stringify(i.labels) : null,
+      meta: i.meta === undefined ? null : JSON.stringify(i.meta),
+    };
+    if (previous) {
+      this.db
+        .prepare(
+          `UPDATE items SET thread_id=@thread_id, title=@title, sender=@sender, snippet=@snippet,
+             body=COALESCE(@body, body), url=@url, occurred_at=@occurred_at, starts_at=@starts_at,
+             ends_at=@ends_at, all_day=@all_day, location=@location, status=@status,
+             fingerprint=@fingerprint, labels=@labels, verdict=COALESCE(@verdict, verdict),
+             rule=COALESCE(@rule, rule), meta=@meta
+           WHERE id=@id`,
+        )
+        .run({ ...row, id: previous.id });
+    } else {
+      this.db
+        .prepare(
+          `INSERT INTO items (provider, kind, ext_id, thread_id, title, sender, snippet, body, url,
+             occurred_at, starts_at, ends_at, all_day, location, status, fingerprint, labels, verdict, rule, meta)
+           VALUES (@provider, @kind, @ext_id, @thread_id, @title, @sender, @snippet, @body, @url,
+             @occurred_at, @starts_at, @ends_at, @all_day, @location, @status, @fingerprint, @labels,
+             @verdict, @rule, @meta)`,
+        )
+        .run(row);
+    }
+    return { item: this.getItem(i.provider, i.kind, i.ext_id)!, previous };
+  }
+
+  /** Mail waiting for the model: urgent first, then newest. */
+  itemsPendingTriage(limit: number): Item[] {
+    return this.db
+      .prepare(
+        `SELECT * FROM items WHERE kind='mail' AND verdict IN ('urgent','triage') AND triaged_at IS NULL
+         ORDER BY verdict='urgent' DESC, occurred_at DESC LIMIT ?`,
+      )
+      .all(limit) as Item[];
+  }
+
+  setItemTriage(id: number, triage: unknown) {
+    this.db
+      .prepare(`UPDATE items SET triage=?, triaged_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?`)
+      .run(JSON.stringify(triage), id);
+  }
+
+  /** Calendar events overlapping [fromIso, toIso), cancelled ones left out. */
+  eventsBetween(fromIso: string, toIso: string, limit = 50): Item[] {
+    return this.db
+      .prepare(
+        `SELECT * FROM items WHERE kind='event' AND COALESCE(status,'') != 'cancelled'
+         AND starts_at < ? AND COALESCE(ends_at, starts_at) >= ? ORDER BY starts_at LIMIT ?`,
+      )
+      .all(toIso, fromIso, limit) as Item[];
+  }
+
+  recentFiles(limit = 5): Item[] {
+    return this.db
+      .prepare(`SELECT * FROM items WHERE kind='file' ORDER BY occurred_at DESC LIMIT ?`)
+      .all(limit) as Item[];
+  }
+
+  /** Adds an alert unless one with the same dedupe key exists. Returns the new id, or null. */
+  addAlert(a: AlertInput): number | null {
+    const r = this.db
+      .prepare(
+        `INSERT INTO alerts (kind, severity, title, body, url, item_id, dedupe_key, notified_at, seen_at)
+         VALUES (@kind, @severity, @title, @body, @url, @item_id, @dedupe_key, @notified_at, NULL)
+         ON CONFLICT(dedupe_key) DO NOTHING`,
+      )
+      .run({
+        body: null,
+        url: null,
+        item_id: null,
+        ...a,
+        // Silent alerts count as already notified so they never pop up.
+        notified_at: a.silent ? "silent" : null,
+      });
+    return r.changes ? Number(r.lastInsertRowid) : null;
+  }
+
+  listAlerts(unseenOnly: boolean, limit = 50): Alert[] {
+    return this.db
+      .prepare(
+        `SELECT * FROM alerts ${unseenOnly ? "WHERE seen_at IS NULL" : ""}
+         ORDER BY severity='high' DESC, created_at DESC LIMIT ?`,
+      )
+      .all(limit) as Alert[];
+  }
+
+  alertsToNotify(): Alert[] {
+    return this.db
+      .prepare(`SELECT * FROM alerts WHERE notified_at IS NULL AND seen_at IS NULL ORDER BY severity='high' DESC, id`)
+      .all() as Alert[];
+  }
+
+  markAlertsNotified(ids: number[], atIso: string) {
+    const stmt = this.db.prepare(`UPDATE alerts SET notified_at=? WHERE id=?`);
+    for (const id of ids) stmt.run(atIso, id);
+  }
+
+  notifiedSince(sinceIso: string): number {
+    const row = this.db
+      .prepare(`SELECT COUNT(*) AS n FROM alerts WHERE notified_at >= ? AND notified_at != 'silent'`)
+      .get(sinceIso) as { n: number };
+    return row.n;
+  }
+
+  markAlertSeen(id: number) {
+    this.db.prepare(`UPDATE alerts SET seen_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?`).run(id);
+  }
+
+  markAllAlertsSeen() {
+    this.db.prepare(`UPDATE alerts SET seen_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE seen_at IS NULL`).run();
+  }
+
+  resolveAlert(dedupeKey: string) {
+    this.db
+      .prepare(`UPDATE alerts SET seen_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE dedupe_key=? AND seen_at IS NULL`)
+      .run(dedupeKey);
+  }
+
+  getTask(id: number): Task | null {
+    return (this.db.prepare(`SELECT * FROM tasks WHERE id=?`).get(id) as Task | undefined) ?? null;
   }
 
   latestResumePoint(taskId: number): ResumePoint | null {

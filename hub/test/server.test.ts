@@ -57,4 +57,23 @@ describe("hub API", () => {
     });
     expect(res.statusCode).toBe(400);
   });
+
+  it("lists and dismisses alerts", async () => {
+    const { app, store } = buildServer(openDb(":memory:"), anthropicLlm(fakeClient, "t", "p"), { notifier: async () => {} });
+    store.addAlert({ kind: "travel", severity: "high", title: "Flight changed", dedupe_key: "k" });
+    const h = { authorization: "Bearer test-token" };
+    const list = (await app.inject({ method: "GET", url: "/alerts?unseen=1", headers: h })).json();
+    expect(list.map((a: { title: string }) => a.title)).toEqual(["Flight changed"]);
+    await app.inject({ method: "POST", url: `/alerts/${list[0].id}/seen`, headers: h });
+    expect((await app.inject({ method: "GET", url: "/alerts?unseen=1", headers: h })).json()).toEqual([]);
+  });
+
+  it("serves Google sign-in only to this Mac", async () => {
+    const { app } = buildServer(openDb(":memory:"), anthropicLlm(fakeClient, "t", "p"));
+    const remote = await app.inject({ method: "GET", url: "/auth/google/start", remoteAddress: "10.0.0.5" });
+    expect(remote.statusCode).toBe(403);
+    const local = await app.inject({ method: "GET", url: "/auth/google/start" });
+    expect(local.statusCode).toBe(400); // no client id configured in tests
+    expect((await app.inject({ method: "GET", url: "/health" })).json()).toEqual({ ok: true, google: "unconfigured" });
+  });
 });
