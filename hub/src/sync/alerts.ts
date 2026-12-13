@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import type { AlertInput, Store } from "../db.js";
 import { dayIn, hourIn } from "../tz.js";
+import { titleRef } from "../agent/apply-triage.js";
 
 export type Notifier = (title: string, body: string) => Promise<void>;
 
@@ -113,7 +114,8 @@ export class Alerts {
         title: `Due today: ${t.title}`.slice(0, 160),
         body: t.notes?.slice(0, 200) ?? null,
         url: t.url,
-        dedupe_key: `due:${t.id}:${today}`,
+        // Keyed by title, so near-identical tasks from screen capture alert once.
+        dedupe_key: `due:${titleRef("", t.title)}:${today}`,
       });
     }
   }

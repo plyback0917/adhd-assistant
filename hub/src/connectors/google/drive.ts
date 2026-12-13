@@ -25,9 +25,11 @@ export function driveConnector(auth: GoogleAuth, opts: { intervalMs: number }): 
       const since = new Date(ctx.now().getTime() - DAYS * 86400_000).toISOString();
       const fields =
         "files(id,name,mimeType,webViewLink,modifiedByMeTime,sharedWithMeTime,modifiedTime,sharingUser(displayName,emailAddress))";
+      // modifiedByMeTime and sharedWithMeTime can sort but not filter, so sort by them and
+      // keep only this week's files here.
       const queries: Array<[string, "edited" | "shared"]> = [
-        [`modifiedByMeTime > '${since}' and trashed = false`, "edited"],
-        [`sharedWithMe and sharedWithMeTime > '${since}' and trashed = false`, "shared"],
+        ["trashed = false", "edited"],
+        ["sharedWithMe and trashed = false", "shared"],
       ];
       let n = 0;
       for (const [q, why] of queries) {
@@ -38,13 +40,12 @@ export function driveConnector(auth: GoogleAuth, opts: { intervalMs: number }): 
           pageSize: "25",
           orderBy: why === "edited" ? "modifiedByMeTime desc" : "sharedWithMeTime desc",
           spaces: "drive",
-          includeItemsFromAllDrives: "true",
-          supportsAllDrives: "true",
         }).toString();
         const page = await auth.fetchJson<{ files?: DriveFile[] }>(u);
         for (const f of page.files ?? []) {
+          const at = why === "edited" ? f.modifiedByMeTime : f.sharedWithMeTime;
+          if (!at || at < since) continue;
           n++;
-          const at = (why === "edited" ? f.modifiedByMeTime : f.sharedWithMeTime) ?? f.modifiedTime ?? ctx.now().toISOString();
           ctx.store.upsertItem({
             provider: "google",
             kind: "file",

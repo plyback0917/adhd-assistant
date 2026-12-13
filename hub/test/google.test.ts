@@ -194,8 +194,13 @@ describe("Drive sync", () => {
   it("stores recent file metadata", async () => {
     const { auth, ctx, store } = setup([
       (u) =>
-        u.searchParams.get("q")?.startsWith("modifiedByMeTime")
-          ? json({ files: [{ id: "f1", name: "ECS essay draft", modifiedByMeTime: "2026-12-12T10:00:00Z" }] })
+        u.searchParams.get("q") === "trashed = false"
+          ? json({
+              files: [
+                { id: "f1", name: "ECS essay draft", modifiedByMeTime: "2026-12-12T10:00:00Z" },
+                { id: "f0", name: "Old file", modifiedByMeTime: "2026-10-01T10:00:00Z" },
+              ],
+            })
           : u.pathname.endsWith("/files")
             ? json({ files: [{ id: "f2", name: "Group slides", sharedWithMeTime: "2026-12-13T10:00:00Z", sharingUser: { displayName: "Sam" } }] })
             : undefined,
