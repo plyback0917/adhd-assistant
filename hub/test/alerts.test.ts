@@ -56,6 +56,19 @@ describe("alerts", () => {
   });
 });
 
+describe("bad dates from the model", () => {
+  it("cleans them on save and never crashes the due-today check", async () => {
+    const { alerts, store, notes } = make("2026-12-14T09:00:00Z");
+    const t = { reason: "r", category: "can_wait" as const, tasks: [{ title: "Attend advisor session", due_at: "2026-12-14T00:00:00Z (proposed)", evidence: "e" }] };
+    applyTriage(store, t, { source: "gmail", refBase: "gmail:x" });
+    expect(store.openTasks()[0].due_at).toBe("2026-12-14T00:00:00.000Z");
+    store.upsertTask({ title: "Old bad row", due_at: "soon-ish", source: "x", source_ref: "bad" });
+    expect(() => alerts.checkDueToday()).not.toThrow();
+    await alerts.flush();
+    expect(notes).toEqual([]);
+  });
+});
+
 describe("task dedupe", () => {
   it("one commitment seen in two captures is one task", () => {
     const store = openDb(":memory:");

@@ -105,6 +105,7 @@ export class Alerts {
     for (const t of this.store.openTasks()) {
       if (!t.due_at) continue;
       const due = new Date(t.due_at);
+      if (Number.isNaN(due.getTime())) continue;
       if (dayIn(due, tz) !== today || due.getTime() < now.getTime() - 3600_000) continue;
       this.raise({
         kind: "due",

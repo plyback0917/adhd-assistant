@@ -280,8 +280,12 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   // Every minute: retry notifications held back by quiet hours or the rate limit,
   // flag tasks due today, and notice an expired Google sign-in.
   setInterval(() => {
-    checkGoogleAuth();
-    alerts.checkDueToday();
-    void alerts.flush();
+    try {
+      checkGoogleAuth();
+      alerts.checkDueToday();
+      void alerts.flush().catch((err) => app.log.error({ err }, "alert flush failed"));
+    } catch (err) {
+      app.log.error({ err }, "minute check failed");
+    }
   }, 60_000);
 }
