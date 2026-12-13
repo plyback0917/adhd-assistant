@@ -3,6 +3,7 @@ import SwiftUI
 /// Menu-bar app: always shows whether capture is on, with one-click pause.
 @main
 struct AssistantMacApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var engine = CaptureEngine(settings: .shared)
 
     var body: some Scene {
@@ -51,5 +52,15 @@ struct MenuContent: View {
         }
         .padding(14)
         .frame(width: 340)
+        // Make the panel the key window so its buttons are active, not greyed out.
+        .onAppear { NSApp.activate(ignoringOtherApps: true) }
+    }
+}
+
+/// Run as a menu-bar ("accessory") app even when launched as a bare binary with `swift run`.
+/// Without this, macOS treats the panel as inactive and draws every button disabled.
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
     }
 }

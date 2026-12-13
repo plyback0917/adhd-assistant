@@ -103,7 +103,7 @@ final class CaptureEngine: ObservableObject {
             try await hub.send(events)
             lastSync = items.last?.timestamp.addingTimeInterval(0.001) ?? Date()
             lastError = nil
-            statusLine = "Capture on · \(events.count) activities sent at \(Date().formatted(date: .omitted, time: .shortened))"
+            statusLine = "Capture on · \(events.count) \(events.count == 1 ? "activity" : "activities") sent at \(Date().formatted(date: .omitted, time: .shortened))"
         } catch {
             lastError = "Capture failed: \(error.localizedDescription). Is Screenpipe running and the hub reachable?"
         }
