@@ -53,7 +53,14 @@ struct MenuContent: View {
         .padding(14)
         .frame(width: 340)
         // Make the panel the key window so its buttons are active, not greyed out.
-        .onAppear { NSApp.activate(ignoringOtherApps: true) }
+        // Draw buttons ourselves so they never look greyed out when the panel isn't the key window.
+        .buttonStyle(MenuButtonStyle())
+        .onAppear {
+            NSApp.activate(ignoringOtherApps: true)
+            DispatchQueue.main.async {
+                NSApp.windows.first { $0.isVisible && $0.level.rawValue > NSWindow.Level.normal.rawValue }?.makeKey()
+            }
+        }
     }
 }
 
@@ -62,5 +69,32 @@ struct MenuContent: View {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+    }
+}
+
+/// Full-width, always-readable menu button with a hover highlight.
+struct MenuButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HoverRow(label: configuration.label, pressed: configuration.isPressed)
+    }
+
+    private struct HoverRow<Label: View>: View {
+        let label: Label
+        let pressed: Bool
+        @State private var hovering = false
+
+        var body: some View {
+            label
+                .foregroundStyle(.primary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 5)
+                .padding(.horizontal, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(Color.accentColor.opacity(pressed ? 0.45 : hovering ? 0.25 : 0))
+                )
+                .contentShape(Rectangle())
+                .onHover { hovering = $0 }
+        }
     }
 }
