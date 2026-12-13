@@ -3,6 +3,7 @@ import SwiftUI
 /// Menu-bar app: always shows whether capture is on, with one-click pause.
 @main
 struct AssistantMacApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var engine = CaptureEngine(settings: .shared)
 
     var body: some Scene {
@@ -21,7 +22,6 @@ struct AssistantMacApp: App {
 
 struct MenuContent: View {
     @ObservedObject var engine: CaptureEngine
-    @State private var plan: String = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -38,12 +38,16 @@ struct MenuContent: View {
                 Button("Pause until tomorrow") { engine.pauseUntilTomorrow() }
             }
             Divider()
-            Button("Show today's plan") {
-                Task { plan = (try? await engine.hub.todaysPlan()) ?? "Couldn't reach the hub." }
+            Button(engine.isLoadingPlan ? "Writing your plan…" : "Show today's plan") {
+                Task { await engine.loadPlan() }
             }
-            if !plan.isEmpty {
-                ScrollView { Text(plan).font(.body).textSelection(.enabled) }
-                    .frame(maxHeight: 260)
+            .disabled(engine.isLoadingPlan)
+            if engine.isLoadingPlan {
+                ProgressView().controlSize(.small)
+            }
+            if !engine.plan.isEmpty {
+                ScrollView { PlanView(text: engine.plan) }
+                    .frame(maxHeight: 320)
             }
             Divider()
             SettingsLink { Text("Settings…") }
@@ -51,5 +55,100 @@ struct MenuContent: View {
         }
         .padding(14)
         .frame(width: 340)
+        // Make the panel the key window so its buttons are active, not greyed out.
+        // Draw buttons ourselves so they never look greyed out when the panel isn't the key window.
+        .buttonStyle(MenuButtonStyle())
+        .onAppear {
+            NSApp.activate(ignoringOtherApps: true)
+            DispatchQueue.main.async {
+                NSApp.windows.first { $0.isVisible && $0.level.rawValue > NSWindow.Level.normal.rawValue }?.makeKey()
+            }
+        }
+    }
+}
+
+/// Run as a menu-bar ("accessory") app even when launched as a bare binary with `swift run`.
+/// Without this, macOS treats the panel as inactive and draws every button disabled.
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+    }
+}
+
+/// Full-width, always-readable menu button with a hover highlight.
+struct MenuButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HoverRow(label: configuration.label, pressed: configuration.isPressed)
+    }
+
+    private struct HoverRow<Label: View>: View {
+        let label: Label
+        let pressed: Bool
+        @State private var hovering = false
+
+        var body: some View {
+            label
+                .foregroundStyle(.primary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 5)
+                .padding(.horizontal, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(Color.accentColor.opacity(pressed ? 0.45 : hovering ? 0.25 : 0))
+                )
+                .contentShape(Rectangle())
+                .onHover { hovering = $0 }
+        }
+    }
+}
+
+/// Lays out the plan text: section headings, numbered tasks, indented "First step" lines.
+/// Tolerates stray Markdown (**bold**, # headings) from the model.
+struct PlanView: View {
+    let text: String
+
+    private enum Line { case heading(String), item(String), step(String), body(String) }
+
+    private var lines: [Line] {
+        text.split(whereSeparator: \.isNewline).compactMap { raw in
+            var line = raw.trimmingCharacters(in: .whitespaces)
+            line = line.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "__", with: "")
+            while line.hasPrefix("#") { line.removeFirst() }
+            line = line.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty { return nil }
+            let lower = line.lowercased()
+            if line == line.uppercased(), line.count <= 30, line.rangeOfCharacter(from: .letters) != nil {
+                return .heading(line.trimmingCharacters(in: CharacterSet(charactersIn: ":")))
+            }
+            if lower.hasPrefix("first step") { return .step(line) }
+            if let first = line.first, first.isNumber || line.hasPrefix("- ") || line.hasPrefix("• ") {
+                return .item(line.hasPrefix("- ") || line.hasPrefix("• ") ? "•" + line.dropFirst(1) : line)
+            }
+            return .body(line)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+                switch line {
+                case .heading(let t):
+                    Text(t.capitalized)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.top, index == 0 ? 0 : 8)
+                case .item(let t):
+                    Text(t).font(.body.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+                case .step(let t):
+                    Text(t).font(.callout).foregroundStyle(.secondary)
+                        .padding(.leading, 16).fixedSize(horizontal: false, vertical: true)
+                case .body(let t):
+                    Text(t).font(.callout).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .textSelection(.enabled)
+        .padding(.vertical, 4)
     }
 }

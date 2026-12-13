@@ -1,13 +1,11 @@
-import Anthropic from "@anthropic-ai/sdk";
 import Fastify from "fastify";
 import { z } from "zod";
 import { config } from "./config.js";
 import { openDb } from "./db.js";
 import { syncMoodle } from "./connectors/moodle.js";
-import { triageEvent } from "./agent/triage.js";
-import { writeMorningPlan } from "./agent/plan.js";
+import { type Llm, defaultLlm } from "./agent/llm.js";
 
-export function buildServer(store = openDb(config.dbPath), client = new Anthropic()) {
+export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm()) {
   const app = Fastify({ logger: true });
 
   // Every route needs the shared token, so only your own devices can talk to the hub.
@@ -38,7 +36,8 @@ export function buildServer(store = openDb(config.dbPath), client = new Anthropi
       const id = store.addEvent(e);
       ids.push(id);
       // Triage in the background so the Mac app never waits on the model.
-      triageEvent(client, config.triageModel, e, new Date().toISOString())
+      llm
+        .triage(e, new Date().toISOString())
         .then((t) => {
           if (!t) return;
           store.setTriage(id, t);
@@ -82,18 +81,24 @@ export function buildServer(store = openDb(config.dbPath), client = new Anthropi
     return { ok: true };
   });
 
-  app.get("/plan/today", async () => {
+  // Repeated clicks share one plan; a fresh plan is written at most every 10 minutes.
+  let planCache: { at: number; plan: Promise<string> } | null = null;
+  app.get("/plan/today", async (req) => {
+    const fresh = (req.query as { fresh?: string }).fresh === "1";
+    if (!fresh && planCache && Date.now() - planCache.at < 10 * 60_000) return { plan: await planCache.plan };
     const since = new Date(Date.now() - 24 * 3600_000).toISOString();
     const recent = store
       .recentEvents(since, 40)
       .map((e) => `${e.occurred_at} ${e.app ?? e.source}: ${e.window ?? ""}`.trim());
-    const plan = await writeMorningPlan(client, config.planModel, {
+    const plan = llm.plan({
       now: new Date().toISOString(),
       timezone: config.timezone,
       tasks: store.openTasks().map((t) => ({ ...t, resume: store.latestResumePoint(t.id) })),
       recentActivity: recent,
     });
-    return { plan };
+    planCache = { at: Date.now(), plan };
+    plan.catch(() => (planCache = null));
+    return { plan: await plan };
   });
 
   app.post("/sync/moodle", async (_req, reply) => {
@@ -101,12 +106,12 @@ export function buildServer(store = openDb(config.dbPath), client = new Anthropi
     return { synced: await syncMoodle(store, config.moodleIcalUrl) };
   });
 
-  return { app, store };
+  return { app, store, llm };
 }
 
 // Start the server and the QMplus poller when run directly.
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const { app, store } = buildServer();
+  const { app, store, llm } = buildServer();
   if (config.moodleIcalUrl) {
     const poll = () =>
       syncMoodle(store, config.moodleIcalUrl)
@@ -115,5 +120,6 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     poll();
     setInterval(poll, config.moodlePollMinutes * 60_000);
   }
+  app.log.info(`Model provider: ${llm.name}`);
   await app.listen({ port: config.port, host: "0.0.0.0" });
 }

@@ -50,6 +50,9 @@ final class CaptureEngine: ObservableObject {
     @Published private(set) var isPaused = false
     @Published private(set) var statusLine = "Starting…"
     @Published private(set) var lastError: String?
+    /// Kept here, not in the view, so the plan is still there when the menu is reopened.
+    @Published private(set) var plan = ""
+    @Published private(set) var isLoadingPlan = false
 
     private let settings: AppSettings
     private var pausedUntil: Date?
@@ -63,7 +66,7 @@ final class CaptureEngine: ObservableObject {
     init(settings: AppSettings) {
         self.settings = settings
         timer = Timer.scheduledTimer(withTimeInterval: settings.captureIntervalSeconds, repeats: true) { [weak self] _ in
-            Task { @MainActor in await self?.tick() }
+            Task { @MainActor [weak self] in await self?.tick() }
         }
         Task { await tick() }
     }
@@ -87,6 +90,17 @@ final class CaptureEngine: ObservableObject {
         statusLine = "Capture on"
     }
 
+    func loadPlan() async {
+        guard !isLoadingPlan else { return }
+        isLoadingPlan = true
+        defer { isLoadingPlan = false }
+        do {
+            plan = try await hub.todaysPlan()
+        } catch {
+            plan = "Couldn't get the plan: \(error.localizedDescription). Is the hub running?"
+        }
+    }
+
     func tick() async {
         if let until = pausedUntil {
             if Date() < until { return }
@@ -103,7 +117,7 @@ final class CaptureEngine: ObservableObject {
             try await hub.send(events)
             lastSync = items.last?.timestamp.addingTimeInterval(0.001) ?? Date()
             lastError = nil
-            statusLine = "Capture on · \(events.count) activities sent at \(Date().formatted(date: .omitted, time: .shortened))"
+            statusLine = "Capture on · \(events.count) \(events.count == 1 ? "activity" : "activities") sent at \(Date().formatted(date: .omitted, time: .shortened))"
         } catch {
             lastError = "Capture failed: \(error.localizedDescription). Is Screenpipe running and the hub reachable?"
         }
