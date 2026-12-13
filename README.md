@@ -15,6 +15,7 @@ Plan: [Always-on ADHD assistant: architecture and MVP plan](https://claude.ai/ar
 ```
 Screenpipe (local capture) -> Mac app (filter, group) -> hub /events -> triage -> tasks
 QMplus calendar link ---------------------------------> hub (every 2h) ----------> tasks
+Gmail / Google Calendar / Drive (read-only) ----------> hub (5/10/30 min) -> rules -> alerts + triage -> tasks
                                                          hub /plan/today -> morning plan
 ```
 
@@ -40,6 +41,32 @@ Endpoints (all need `Authorization: Bearer $HUB_TOKEN` except `/health`):
 | POST | `/resume-points` | Save where you left off on a task |
 | GET | `/plan/today` | Write today's plan |
 | POST | `/sync/moodle` | Pull QMplus deadlines now |
+| GET | `/alerts?unseen=1` | Things that need a look (flight changes, security notices, expiring accounts, due today) |
+| POST | `/alerts/:id/seen` | Dismiss an alert |
+| GET | `/schedule?days=2` | Upcoming calendar events |
+| POST | `/sync/google` | Check Gmail, Calendar and Drive now |
+| GET | `/sync/status` | Last run and error for each account sync |
+| GET | `/auth/google/start` | Connect Google (open in a browser on the Mac; no token, this Mac only) |
+
+## Connect Google (once)
+
+1. In Google Cloud: create a project, enable the Gmail, Google Calendar and Google Drive APIs,
+   set the OAuth consent screen to External and **publish it** (in Testing mode Google expires
+   the sign-in every 7 days), and create an OAuth client of type **Desktop app**.
+2. Put its id and secret in `hub/.env` as `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, restart the hub.
+3. Open <http://127.0.0.1:8787/auth/google/start> on the Mac, choose your account, then
+   "Advanced > Go to … (unsafe)" (it's your own unverified app) and Allow.
+
+Access is read-only (`gmail.readonly`, `calendar.readonly`, `drive.metadata.readonly`). The token
+is stored in `hub/data/google-token.json` (mode 600). If Google revokes it (password change,
+6 months unused) the menu shows "Reconnect Google".
+
+How mail is handled: Promotions, Social and newsletters are skipped. Rules catch travel changes,
+security notices, payment problems, things expiring and deadlines, and alert straight away.
+Everything else that looks personal (and anything from `UNIVERSITY_DOMAINS`) goes to the local
+model, a few per poll, which turns requests into tasks. Calendar moves and cancellations in the
+next 7 days alert; meetings never become tasks. Notifications: at most 3 per 10 minutes, and
+between 23:00 and 07:00 only travel and security alerts pop up. They only fire while the Mac is awake.
 
 ## Run the Mac app
 

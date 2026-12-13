@@ -1,3 +1,7 @@
+import { localTimezone } from "./tz.js";
+
+const num = (v: string | undefined, d: number) => (v === undefined || v === "" ? d : Number(v));
+
 // All settings come from environment variables so nothing secret lives in the repo.
 export const config = {
   port: Number(process.env.PORT ?? 8787),
@@ -15,5 +19,22 @@ export const config = {
   ollamaUrl: process.env.OLLAMA_URL ?? "http://127.0.0.1:11434",
   ollamaTriageModel: process.env.OLLAMA_TRIAGE_MODEL ?? "qwen3.5:9b",
   ollamaPlanModel: process.env.OLLAMA_PLAN_MODEL ?? "qwen3.5:9b",
-  timezone: process.env.TZ_NAME ?? "Europe/London",
+  // Follows the Mac's clock (e.g. London -> Seoul) unless TZ_NAME pins it.
+  get timezone() {
+    return localTimezone();
+  },
+  // Google (read-only Gmail, Calendar, Drive metadata). Desktop OAuth client from Google Cloud.
+  googleClientId: process.env.GOOGLE_CLIENT_ID ?? "",
+  googleClientSecret: process.env.GOOGLE_CLIENT_SECRET ?? "",
+  googleTokenPath: process.env.GOOGLE_TOKEN_PATH ?? "./data/google-token.json",
+  gmailPollMinutes: num(process.env.GMAIL_POLL_MINUTES, 5),
+  calendarPollMinutes: num(process.env.CALENDAR_POLL_MINUTES, 10),
+  drivePollMinutes: num(process.env.DRIVE_POLL_MINUTES, 30),
+  gmailTriagePerPoll: num(process.env.GMAIL_TRIAGE_PER_POLL, 8),
+  universityDomains: (process.env.UNIVERSITY_DOMAINS ?? "qmul.ac.uk")
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean),
+  // "osascript" shows a macOS notification for each new alert; "none" only lists them in the menu.
+  alertNotify: (process.env.ALERT_NOTIFY ?? "osascript") as "osascript" | "none",
 };

@@ -53,6 +53,8 @@ final class CaptureEngine: ObservableObject {
     /// Kept here, not in the view, so the plan is still there when the menu is reopened.
     @Published private(set) var plan = ""
     @Published private(set) var isLoadingPlan = false
+    /// Unseen alerts from the hub (mail, calendar, deadlines). The hub itself pops up notifications.
+    @Published private(set) var alerts: [HubAlert] = []
 
     private let settings: AppSettings
     private var pausedUntil: Date?
@@ -101,7 +103,18 @@ final class CaptureEngine: ObservableObject {
         }
     }
 
+    func refreshAlerts() async {
+        if let fresh = try? await hub.alerts(), fresh != alerts { alerts = fresh }
+    }
+
+    func dismiss(_ alert: HubAlert) async {
+        alerts.removeAll { $0.id == alert.id }
+        try? await hub.markSeen(alert.id)
+    }
+
     func tick() async {
+        // Alerts keep coming in while capture is paused; pausing only stops screen capture.
+        await refreshAlerts()
         if let until = pausedUntil {
             if Date() < until { return }
             resume()

@@ -10,7 +10,8 @@ struct AssistantMacApp: App {
         MenuBarExtra {
             MenuContent(engine: engine)
         } label: {
-            Image(systemName: engine.isPaused ? "pause.circle" : "brain.head.profile")
+            Image(systemName: !engine.alerts.isEmpty ? "exclamationmark.circle"
+                  : engine.isPaused ? "pause.circle" : "brain.head.profile")
         }
         .menuBarExtraStyle(.window)
 
@@ -28,6 +29,13 @@ struct MenuContent: View {
             Text(engine.statusLine).font(.headline)
             if let error = engine.lastError {
                 Text(error).font(.caption).foregroundStyle(.red)
+            }
+            if !engine.alerts.isEmpty {
+                Divider()
+                Text("Needs a look").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                ForEach(engine.alerts.prefix(6)) { alert in
+                    AlertRow(alert: alert, engine: engine)
+                }
             }
             Divider()
             if engine.isPaused {
@@ -63,6 +71,36 @@ struct MenuContent: View {
             DispatchQueue.main.async {
                 NSApp.windows.first { $0.isVisible && $0.level.rawValue > NSWindow.Level.normal.rawValue }?.makeKey()
             }
+        }
+    }
+}
+
+/// One alert: tap the title to open the email or event, × to dismiss.
+struct AlertRow: View {
+    let alert: HubAlert
+    @ObservedObject var engine: CaptureEngine
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 6) {
+            Image(systemName: alert.severity == "high" ? "exclamationmark.triangle.fill" : "bell")
+                .foregroundStyle(alert.severity == "high" ? Color.orange : Color.secondary)
+            Button {
+                if let s = alert.url, let url = URL(string: s) { NSWorkspace.shared.open(url) }
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(alert.title).font(.callout.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+                    if let body = alert.body, !body.isEmpty {
+                        Text(body).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                }
+            }
+            Button {
+                Task { await engine.dismiss(alert) }
+            } label: {
+                Image(systemName: "xmark").font(.caption)
+            }
+            .frame(width: 28)
+            .help("Dismiss")
         }
     }
 }

@@ -11,9 +11,16 @@ Rules:
 - Name one thing that can safely be dropped or moved today.
 - Use only the tasks and activity given below. Never invent files, messages, courses,
   progress or deadlines that are not listed. If there are few tasks, the plan is short.
-- Short sentences, no guilt, no streaks, no emoji. Under 180 words.
+- Plan around the fixed Schedule. A meeting or lecture is never a must-do unless it needs preparation;
+  mention its time when it limits when work can happen.
+- If "Needs attention" lists anything, put it first under HEADS UP, one line each, with what to do.
+- Short sentences, no guilt, no streaks, no emoji. Under 220 words.
 - Write dates and times in plain words in the student's time zone, like "Mon 14 Dec, 5pm".
-Use exactly this layout, with no other headings, tables or bold text:
+Use exactly this layout, with no other headings, tables or bold text
+(leave out HEADS UP when nothing needs attention):
+
+HEADS UP
+- <alert and what to do about it>
 
 TODAY
 1. <task, with deadline>
@@ -28,6 +35,12 @@ export interface PlanInput {
   timezone: string;
   tasks: Array<Task & { resume: ResumePoint | null }>;
   recentActivity: string[];
+  /** Calendar for today and tomorrow, already in local time. */
+  schedule?: string[];
+  /** Unseen alerts: travel changes, security notices, things expiring. */
+  attention?: string[];
+  /** Drive files touched or shared this week. */
+  recentFiles?: string[];
 }
 
 /** "Sun 13 Dec, 3:05pm" in the student's time zone, so small models never convert UTC themselves. */
@@ -50,14 +63,19 @@ export function buildPlanPrompt(input: PlanInput): string {
       : "";
     return `- [${t.id}] ${t.title} (${due})${resume}`;
   });
+  const section = (title: string, items: string[] | undefined) =>
+    items && items.length ? ["", `${title}:`, ...items.map((a) => `- ${a}`)] : [];
   return [
-    `Now: ${friendlyTime(input.now, input.timezone)}`,
+    `Now: ${friendlyTime(input.now, input.timezone)} (${input.timezone})`,
+    ...section("Needs attention", input.attention),
+    ...section("Schedule (fixed)", input.schedule),
     "",
     "Open tasks:",
     ...(lines.length ? lines : ["- none"]),
     "",
     "Recent activity on the laptop:",
     ...(input.recentActivity.length ? input.recentActivity.map((a) => `- ${a}`) : ["- none"]),
+    ...section("Recently touched files", input.recentFiles),
   ].join("\n");
 }
 
