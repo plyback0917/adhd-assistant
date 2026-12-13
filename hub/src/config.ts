@@ -10,5 +10,10 @@ export const config = {
   // Cheap, fast model for per-event triage; strongest model for the daily plan.
   triageModel: process.env.TRIAGE_MODEL ?? "claude-haiku-5-5",
   planModel: process.env.PLAN_MODEL ?? "claude-opus-5-5",
+  // "ollama" (free, runs on this Mac) or "anthropic" (Claude API, paid).
+  llmProvider: (process.env.LLM_PROVIDER ?? "ollama") as "ollama" | "anthropic",
+  ollamaUrl: process.env.OLLAMA_URL ?? "http://127.0.0.1:11434",
+  ollamaTriageModel: process.env.OLLAMA_TRIAGE_MODEL ?? "qwen3.5:9b",
+  ollamaPlanModel: process.env.OLLAMA_PLAN_MODEL ?? "qwen3.5:9b",
   timezone: process.env.TZ_NAME ?? "Europe/London",
 };

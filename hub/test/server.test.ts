@@ -3,11 +3,13 @@ import type Anthropic from "@anthropic-ai/sdk";
 
 process.env.HUB_TOKEN = "test-token";
 let buildServer: typeof import("../src/server.js").buildServer;
+let anthropicLlm: typeof import("../src/agent/llm.js").anthropicLlm;
 let openDb: typeof import("../src/db.js").openDb;
 
 beforeAll(async () => {
   ({ buildServer } = await import("../src/server.js"));
   ({ openDb } = await import("../src/db.js"));
+  ({ anthropicLlm } = await import("../src/agent/llm.js"));
 });
 
 // A stand-in for the Anthropic client so tests never call the API.
@@ -26,14 +28,14 @@ const fakeClient = {
 
 describe("hub API", () => {
   it("rejects requests without the token", async () => {
-    const { app } = buildServer(openDb(":memory:"), fakeClient);
+    const { app } = buildServer(openDb(":memory:"), anthropicLlm(fakeClient, "t", "p"));
     const res = await app.inject({ method: "GET", url: "/tasks" });
     expect(res.statusCode).toBe(401);
     expect((await app.inject({ method: "GET", url: "/health" })).statusCode).toBe(200);
   });
 
   it("stores events and turns triaged commitments into tasks", async () => {
-    const { app, store } = buildServer(openDb(":memory:"), fakeClient);
+    const { app, store } = buildServer(openDb(":memory:"), anthropicLlm(fakeClient, "t", "p"));
     const res = await app.inject({
       method: "POST",
       url: "/events",
@@ -46,7 +48,7 @@ describe("hub API", () => {
   });
 
   it("validates event bodies", async () => {
-    const { app } = buildServer(openDb(":memory:"), fakeClient);
+    const { app } = buildServer(openDb(":memory:"), anthropicLlm(fakeClient, "t", "p"));
     const res = await app.inject({
       method: "POST",
       url: "/events",

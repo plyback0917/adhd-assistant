@@ -1,13 +1,11 @@
-import Anthropic from "@anthropic-ai/sdk";
 import Fastify from "fastify";
 import { z } from "zod";
 import { config } from "./config.js";
 import { openDb } from "./db.js";
 import { syncMoodle } from "./connectors/moodle.js";
-import { triageEvent } from "./agent/triage.js";
-import { writeMorningPlan } from "./agent/plan.js";
+import { type Llm, defaultLlm } from "./agent/llm.js";
 
-export function buildServer(store = openDb(config.dbPath), client = new Anthropic()) {
+export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm()) {
   const app = Fastify({ logger: true });
 
   // Every route needs the shared token, so only your own devices can talk to the hub.
@@ -38,7 +36,8 @@ export function buildServer(store = openDb(config.dbPath), client = new Anthropi
       const id = store.addEvent(e);
       ids.push(id);
       // Triage in the background so the Mac app never waits on the model.
-      triageEvent(client, config.triageModel, e, new Date().toISOString())
+      llm
+        .triage(e, new Date().toISOString())
         .then((t) => {
           if (!t) return;
           store.setTriage(id, t);
@@ -87,7 +86,7 @@ export function buildServer(store = openDb(config.dbPath), client = new Anthropi
     const recent = store
       .recentEvents(since, 40)
       .map((e) => `${e.occurred_at} ${e.app ?? e.source}: ${e.window ?? ""}`.trim());
-    const plan = await writeMorningPlan(client, config.planModel, {
+    const plan = await llm.plan({
       now: new Date().toISOString(),
       timezone: config.timezone,
       tasks: store.openTasks().map((t) => ({ ...t, resume: store.latestResumePoint(t.id) })),
@@ -101,12 +100,12 @@ export function buildServer(store = openDb(config.dbPath), client = new Anthropi
     return { synced: await syncMoodle(store, config.moodleIcalUrl) };
   });
 
-  return { app, store };
+  return { app, store, llm };
 }
 
 // Start the server and the QMplus poller when run directly.
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const { app, store } = buildServer();
+  const { app, store, llm } = buildServer();
   if (config.moodleIcalUrl) {
     const poll = () =>
       syncMoodle(store, config.moodleIcalUrl)
@@ -115,5 +114,6 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     poll();
     setInterval(poll, config.moodlePollMinutes * 60_000);
   }
+  app.log.info(`Model provider: ${llm.name}`);
   await app.listen({ port: config.port, host: "0.0.0.0" });
 }
