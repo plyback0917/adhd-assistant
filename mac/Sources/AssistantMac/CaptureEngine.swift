@@ -63,7 +63,7 @@ final class CaptureEngine: ObservableObject {
     init(settings: AppSettings) {
         self.settings = settings
         timer = Timer.scheduledTimer(withTimeInterval: settings.captureIntervalSeconds, repeats: true) { [weak self] _ in
-            Task { @MainActor in await self?.tick() }
+            Task { @MainActor [weak self] in await self?.tick() }
         }
         Task { await tick() }
     }
