@@ -28,7 +28,8 @@ const RULES: Array<{ rule: UrgentRule; test: (s: string) => boolean }> = [
   {
     rule: "travel",
     test: (s) =>
-      /\b(flight|itinerary|booking|reservation|boarding|check-?in|departure|gate|e-?ticket|항공|탑승)\b/i.test(s) &&
+      (/\b(flight|itinerary|booking|reservation|boarding|check-?in|departure|gate|e-?ticket)\b/i.test(s) ||
+        /(항공|탑승|예약|출발|항공편)/.test(s)) &&
       /(chang|cancel|delay|reschedul|updat|new time|moved|disrupt|변경|취소|지연)/i.test(s),
   },
   {

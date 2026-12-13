@@ -16,6 +16,7 @@ describe("mail pre-filter", () => {
   it.each([
     [{ subject: "Important: your flight schedule has changed", labels: ["INBOX", "CATEGORY_UPDATES"] }, "urgent", "travel"],
     [{ subject: "Booking update: KE908 departure time moved" }, "urgent", "travel"],
+    [{ subject: "[아시아나항공] 항공편 출발 시간 변경 안내" }, "urgent", "travel"],
     [{ subject: "Security alert", snippet: "New sign-in on Mac" }, "urgent", "security"],
     [{ subject: "Notice of a security incident affecting your account", listUnsubscribe: true }, "urgent", "security"],
     [{ subject: "Payment failed for your Spotify plan" }, "urgent", "money"],
