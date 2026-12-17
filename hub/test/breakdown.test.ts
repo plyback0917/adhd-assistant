@@ -89,6 +89,10 @@ describe("classifier", () => {
     ["Reply to Dr Patel about extension", "admin"],
     ["2000 words reflective log", "essay"],
     ["Tidy desk", "generic"],
+    ["Attend Advisor Session for EMS516U", "appointment"],
+    ["Meeting with Dr Patel", "appointment"],
+    ["Book advisor appointment", "admin"],
+    ["Prepare slides for seminar", "presentation"],
   ])("%s -> %s", (title, type) => {
     expect(m.classify.classify(task({ title }))).toBe(type);
   });
@@ -111,7 +115,7 @@ describe("facts from the brief", () => {
 });
 
 describe("templates", () => {
-  const types = ["essay", "problem_set", "quiz", "reading", "exam_revision", "presentation", "admin", "generic"] as const;
+  const types = ["essay", "problem_set", "quiz", "reading", "exam_revision", "presentation", "admin", "appointment", "generic"] as const;
   it.each(types)("%s: tiny starter, small steps, done criteria", (type) => {
     const f = m.classify.extractFacts(task({ title: "T" }));
     const t = m.tpl.buildTemplate(type, task({ title: "T" }), f);
@@ -282,6 +286,23 @@ describe("engine", () => {
     expect(engine.rows.pending("2000-01-01")[0]).toBe(b);
     expect(m.idx.requestBreakdown(999)).toBe(false);
     m.idx.setActiveEngine(null);
+  });
+});
+
+describe("past appointments", () => {
+  it("close themselves after their time, and never take the focus", async () => {
+    const { app, store, breakdowns } = m.server.buildServer(m.db.openDb(":memory:"), fakeLlm(), { now: () => NOW });
+    const past = store.upsertTask({ title: "Attend Advisor Session for EMS516U", due_at: "2026-12-14T10:00:00Z", source: "moodle", source_ref: "a1" });
+    const soon = store.upsertTask({ title: "Attend Advisor Session for EMS516U", due_at: "2026-12-17T09:00:00Z", source: "moodle", source_ref: "a2" }); // 30 min ago: still in grace
+    const cw = store.upsertTask({ title: "Lab sheet 6", due_at: "2026-12-19T17:00:00Z", source: "moodle", source_ref: "l6" });
+    const book = store.upsertTask({ title: "Book advisor appointment", due_at: "2026-12-10T10:00:00Z", source: "gmail", source_ref: "b1" });
+    const today = (await app.inject({ method: "GET", url: "/today", headers: auth })).json();
+    expect(today.focus.id).not.toBe(past);
+    await breakdowns.tick();
+    expect(store.getTask(past)!.status).toBe("done");
+    expect(store.getTask(soon)!.status).toBe("open");
+    expect(store.getTask(cw)!.status).toBe("open");
+    expect(store.getTask(book)!.status).toBe("open");
   });
 });
 

@@ -6,6 +6,24 @@ export function briefOf(task: Pick<Task, "notes"> & { details?: string | null })
   return (task.details ?? task.notes ?? "").replace(/\s+/g, " ").trim().slice(0, 6000);
 }
 
+/** Something to turn up to, not something to hand in: "Attend advisor session", "Seminar 4", "Meeting with Dr Patel". */
+const APPOINTMENT = /^(attend|join|go to)\b|\b(advis[oe]r (session|meeting)|office hours|appointment|meeting with|seminar|lecture|webinar|induction|drop-in|1:1|one-to-one)\b/;
+/** Words that make it a task after all (booking, preparing or handing something in). */
+const NOT_APPOINTMENT = /\b(book|reschedule|cancel|prepare|prep|submit|upload|write|slides|read|quiz|exam|presentation|present)\b/;
+
+export function isAppointment(task: Pick<Task, "title">): boolean {
+  const t = task.title.toLowerCase();
+  return APPOINTMENT.test(t) && !NOT_APPOINTMENT.test(t);
+}
+
+/**
+ * An appointment whose time is over (2 hours' grace) needs nothing more from you, so it
+ * leaves the open list by itself instead of waiting for a "Mark done".
+ */
+export function isPastAppointment(task: Pick<Task, "title" | "due_at">, now: Date): boolean {
+  return !!task.due_at && isAppointment(task) && Date.parse(task.due_at) + 2 * 3600_000 < now.getTime();
+}
+
 const RULES: Array<[TaskType, (s: string, url: string) => boolean]> = [
   ["exam_revision", (s) => /\b(exam|exams|midterm|mid-term|final exam|finals|revision|revise|in-class test)\b/.test(s)],
   ["quiz", (s, u) => /\b(quiz|quizzes|mcq|multiple choice|online test)\b/.test(s) || u.includes("/mod/quiz/")],
@@ -36,6 +54,7 @@ const WEAK_ASSIGNMENT = /\b(coursework|assignment|homework|cw\d*)\b/;
 export function classify(task: Pick<Task, "title" | "url" | "notes"> & { details?: string | null }): TaskType {
   const url = (task.url ?? "").toLowerCase();
   const title = task.title.toLowerCase();
+  if (isAppointment(task)) return "appointment";
   for (const [type, test] of RULES) if (test(title, url)) return type;
   const all = `${title} ${briefOf(task).slice(0, 400).toLowerCase()}`;
   for (const [type, test] of RULES) if (test(all, url)) return type;

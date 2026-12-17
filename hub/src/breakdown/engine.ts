@@ -3,7 +3,7 @@ import type Database from "better-sqlite3";
 import type { Llm } from "../agent/llm.js";
 import type { Store, Task } from "../db.js";
 import { hourIn } from "../tz.js";
-import { briefOf, classify, extractFacts } from "./classify.js";
+import { briefOf, classify, extractFacts, isPastAppointment } from "./classify.js";
 import { type EstimateConfig, startBy, suggestSlot, totals } from "./estimate.js";
 import { BREAKDOWN_SYSTEM, Personalised, SPLIT_SYSTEM, SplitParts, buildPersonalisePrompt, mergePersonalised, numbersGrounded } from "./personalise.js";
 import { TEMPLATE_VERSION, buildTemplate, genericSplit, roundMinutes, stuckStarter, templateSplit } from "./templates.js";
@@ -400,8 +400,18 @@ export class BreakdownEngine {
     if (this.running) return { ensured: 0, personalised: null, why: "busy" };
     this.running = true;
     try {
-      const tasks = this.d.store.openTasks();
-      for (const t of tasks) this.ensure(t);
+      const now = this.d.now();
+      const tasks: Task[] = [];
+      for (const t of this.d.store.openTasks()) {
+        // Appointments close themselves once they are over (undo: POST /tasks/:id/reopen).
+        if (isPastAppointment(t, now)) {
+          this.d.store.setTaskStatus(t.id, "done");
+          this.d.log?.(`closed past appointment ${t.id}: ${t.title}`);
+          continue;
+        }
+        tasks.push(t);
+        this.ensure(t);
+      }
       const g = this.gate();
       if (!g.run || !g.taskId) return { ensured: tasks.length, personalised: null, why: g.why };
       await this.personalise(g.taskId);

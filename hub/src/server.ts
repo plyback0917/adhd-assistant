@@ -14,6 +14,7 @@ import { driveConnector } from "./connectors/google/drive.js";
 import { Alerts, type Notifier, noNotifier, osascriptNotifier } from "./sync/alerts.js";
 import { Scheduler } from "./sync/scheduler.js";
 import { BreakdownEngine, setActiveEngine } from "./breakdown/index.js";
+import { isPastAppointment } from "./breakdown/classify.js";
 import { registerBreakdownRoutes } from "./breakdown/routes.js";
 import { drainMailTriage } from "./sync/triage-worker.js";
 import { registerActivityRoutes } from "./activity/routes.js";
@@ -280,7 +281,7 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
       activityLabel: useYesterday ? "Activity yesterday" : "Activity today",
       now: nowDate.toISOString(),
       timezone: tz,
-      tasks: store.openTasks().map((t) => ({ ...t, resume: store.latestResumePoint(t.id), next_step: breakdowns.nextStepLine(t) })),
+      tasks: store.openTasks().filter((t) => !isPastAppointment(t, nowDate)).map((t) => ({ ...t, resume: store.latestResumePoint(t.id), next_step: breakdowns.nextStepLine(t) })),
       recentActivity: recent,
       schedule,
       attention,

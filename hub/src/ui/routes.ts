@@ -9,6 +9,7 @@ import { daySummary } from "../activity/nudges.js";
 import { buildTimeline } from "../activity/timeline.js";
 import { dayBounds, dayIn, minutesIn } from "../tz.js";
 import type { BreakdownEngine } from "../breakdown/engine.js";
+import { isPastAppointment } from "../breakdown/classify.js";
 import { type PlanStore, type StoredPlan, parsePlan } from "./plan.js";
 
 export interface UiDeps {
@@ -80,7 +81,7 @@ export function buildToday(deps: UiDeps, skip: ReadonlySet<number> = new Set()) 
 
   // One focus task: what it saw you working on, else the plan's first must-do, else the nearest deadline.
   // Tasks set aside with "Not now" are left out of the focus choice (they stay in the plan).
-  const open = new Map(tasks.filter((x) => !skip.has(x.id)).map((x) => [x.id, x]));
+  const open = new Map(tasks.filter((x) => !skip.has(x.id) && !isPastAppointment(x, t)).map((x) => [x.id, x]));
   let focusId: number | null = null;
   let focusWhy: "doing" | "plan" | "due" | null = null;
   if (guess?.task_id && open.has(guess.task_id) && guess.confidence >= config.guessAskBelow) {
