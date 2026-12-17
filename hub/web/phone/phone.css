@@ -1,0 +1,49 @@
+/* Phone pieces, using the shared tokens from the main stylesheet when present. */
+:root {
+  --ph-bg: var(--bg, #FAF9F6);
+  --ph-card: var(--card, #FFFFFF);
+  --ph-text: var(--text, #1D1D1F);
+  --ph-text2: var(--text2, #5E5E63);
+  --ph-accent: var(--accent, #3B6FD9);
+  --ph-link: var(--link, #2F5FC4);
+  --ph-soon: #8A4F00;
+  --ph-q-bg: #EEF3FD;
+  --ph-q-border: #C9D6F2;
+}
+[hidden] { display: none !important; }
+.ph-card, .ph-section { background: var(--ph-card); border-radius: 14px; box-shadow: 0 1px 3px rgba(0,0,0,.06); padding: 16px; margin: 0 0 14px; }
+.ph-section h2 { font-size: 15px; font-weight: 600; margin: 0 0 8px; }
+.ph-muted { color: var(--ph-text2); font-size: 14px; }
+.ph-soon { color: var(--ph-soon); }
+.ph-note { background: var(--ph-q-bg); border: 1px solid var(--ph-q-border); box-shadow: none; }
+.ph-capture textarea { width: 100%; box-sizing: border-box; font: inherit; font-size: 18px; line-height: 1.4; border: 1px solid #E3E1DC; border-radius: 12px; padding: 12px; resize: vertical; background: var(--ph-bg); color: var(--ph-text); }
+.ph-seg { display: flex; gap: 0; margin: 12px 0 8px; border: 1px solid #E3E1DC; border-radius: 10px; overflow: hidden; }
+.ph-seg button { flex: 1; padding: 10px; border: 0; background: transparent; font: inherit; color: var(--ph-text2); }
+.ph-seg button[aria-pressed="true"] { background: var(--ph-q-bg); color: var(--ph-text); font-weight: 600; }
+.ph-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 8px; }
+.ph-chips button, .ph-chip-pick { padding: 8px 12px; border-radius: 999px; border: 1px solid var(--ph-q-border); background: #fff; font: inherit; font-size: 14px; color: var(--ph-text); }
+.ph-chips button[aria-pressed="true"] { background: var(--ph-q-bg); border-color: var(--ph-accent); }
+.ph-chip-pick { position: relative; overflow: hidden; }
+.ph-chip-pick input { position: absolute; inset: 0; opacity: 0; }
+.ph-primary { display: block; width: 100%; padding: 14px; border: 0; border-radius: 12px; background: var(--ph-accent); color: #fff; font: inherit; font-weight: 600; font-size: 17px; margin-top: 8px; }
+.ph-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
+.ph-row .ph-primary { width: auto; flex: 1; margin: 0; }
+.ph-row button:not(.ph-primary), .ph-section > button { padding: 10px 14px; border-radius: 10px; border: 1px solid #E3E1DC; background: #fff; font: inherit; color: var(--ph-link); }
+.ph-row input { flex: 1; min-width: 0; padding: 10px; border: 1px solid #E3E1DC; border-radius: 10px; font: inherit; }
+.ph-saved, .ph-msg { min-height: 1.2em; font-size: 14px; color: var(--ph-text2); margin: 8px 0 0; }
+.ph-list { list-style: none; margin: 0; padding: 0; }
+.ph-list li { display: flex; justify-content: space-between; gap: 12px; align-items: center; padding: 10px 0; border-top: 1px solid #F0EEE9; }
+.ph-list li:first-child { border-top: 0; }
+.ph-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.ph-actions button { padding: 8px 10px; border-radius: 8px; border: 1px solid #E3E1DC; background: #fff; font: inherit; font-size: 14px; color: var(--ph-link); }
+.ph-toggle { display: flex; gap: 10px; align-items: center; padding: 6px 0; }
+.ph-pair { max-width: 26em; margin: 12vh auto 0; padding: 0 20px; }
+.ph-pair h1 { font-size: 24px; }
+.ph-pair label { display: block; margin: 14px 0; font-size: 14px; color: var(--ph-text2); }
+.ph-pair input { display: block; width: 100%; box-sizing: border-box; margin-top: 6px; padding: 12px; font: 600 22px ui-monospace, Menlo, monospace; letter-spacing: .06em; border: 1px solid #E3E1DC; border-radius: 12px; }
+.ph-pair input[name="name"] { font: inherit; letter-spacing: 0; }
+.ph-error { color: var(--ph-soon); }
+.ph-banner { background: #FFF6E8; color: var(--ph-soon); border-radius: 10px; padding: 8px 12px; font-size: 14px; margin: 0 0 12px; }
+details { margin: 8px 0; } summary { color: var(--ph-link); }
+code { font-size: 13px; word-break: break-all; }
+.ph-link { background: none; border: 0; color: var(--ph-link); font: inherit; padding: 8px 0; margin-top: 8px; }

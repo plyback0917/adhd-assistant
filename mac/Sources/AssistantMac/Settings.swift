@@ -1,6 +1,8 @@
 import Foundation
 import Security
 import SwiftUI
+import ApplicationServices
+import AppKit
 
 /// User settings. Secrets (hub token, Screenpipe key) live in the macOS Keychain.
 final class AppSettings: ObservableObject {
@@ -15,10 +17,21 @@ final class AppSettings: ObservableObject {
     @AppStorage("excludedWindowWords") var excludedWindowWordsRaw: String =
         ["Private Browsing", "Incognito", "bank", "Monzo", "Revolut", "PayPal", "password"].joined(separator: "\n")
 
+    /// Websites never recorded (banking, health). Matched on the host and its subdomains.
+    @AppStorage("excludedDomains") var excludedDomainsRaw: String =
+        ["monzo.com", "revolut.com", "paypal.com", "hsbc.co.uk", "barclays.co.uk", "lloydsbank.com", "natwest.com",
+         "santander.co.uk", "nhs.uk"].joined(separator: "\n")
+    /// Microphone: transcribed on this Mac by Screenpipe; only the voice with this name is kept.
+    @AppStorage("recordSpeech") var recordSpeech: Bool = true
+    @AppStorage("myVoiceName") var myVoiceName: String = "Scott"
+    /// Safari history needs Full Disk Access, so it is off until turned on.
+    @AppStorage("readSafariHistory") var readSafariHistory: Bool = false
+
     static let defaultExcluded = ["1Password", "Bitwarden", "Keychain Access", "Passwords", "LastPass", "Dashlane"]
 
     var excludedApps: [String] { lines(excludedAppsRaw) }
     var excludedWindowWords: [String] { lines(excludedWindowWordsRaw) }
+    var excludedDomains: [String] { lines(excludedDomainsRaw) }
 
     var hubToken: String {
         get { Keychain.read("hubToken") ?? "" }
@@ -85,6 +98,33 @@ struct SettingsView: View {
             }
             Section("Skip windows whose title contains (one per line)") {
                 TextEditor(text: $settings.excludedWindowWordsRaw).frame(height: 90)
+            }
+            Section("Never record these websites (one per line)") {
+                TextEditor(text: $settings.excludedDomainsRaw).frame(height: 90)
+            }
+            Section("Speech") {
+                Toggle("Listen to the microphone (transcribed on this Mac)", isOn: $settings.recordSpeech)
+                TextField("Your voice's name in Screenpipe", text: $settings.myVoiceName)
+                Text("Only speech from this voice is kept. Other people's voices and sound from videos or calls are dropped.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Window titles and Safari") {
+                HStack {
+                    Text(AXIsProcessTrusted() ? "Accessibility: on" : "Accessibility: off (only app names are recorded)")
+                    Spacer()
+                    if !AXIsProcessTrusted() {
+                        Button("Turn on") { ActivityTracker.requestAccessibility() }
+                    }
+                }
+                Toggle("Read Safari history (needs Full Disk Access)", isOn: $settings.readSafariHistory)
+                if settings.readSafariHistory,
+                   !FileManager.default.isReadableFile(atPath: NSHomeDirectory() + "/Library/Safari/History.db") {
+                    Button("Open Full Disk Access settings") {
+                        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!)
+                    }
+                }
+                Text("Screenpipe keeps its own short local recording (2 days) even while the assistant is paused.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Button("Save secrets") {
                 settings.hubToken = token

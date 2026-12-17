@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.adhd-assistant.ollama</string>
+  <key>ProgramArguments</key><array><string>/Users/scottspro/.local/ollama/ollama</string><string>serve</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>/Users/scottspro/Library/Logs/adhd-assistant/com.adhd-assistant.ollama.log</string>
+  <key>StandardErrorPath</key><string>/Users/scottspro/Library/Logs/adhd-assistant/com.adhd-assistant.ollama.log</string>
+</dict>
+</plist>
