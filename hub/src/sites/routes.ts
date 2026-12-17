@@ -13,11 +13,27 @@ import type { MoodleToken } from "./moodle/token.js";
  * from this Mac, so a page on QMplus itself (in the owner's browser) can complete the hand-off
  * without the link ever being shown or typed anywhere.
  */
+/** Form posts (a plain HTML form on the QMplus page, which browsers allow where fetch() to this Mac is blocked). */
+function addFormParser(app: FastifyInstance) {
+  if (app.hasContentTypeParser("application/x-www-form-urlencoded")) return;
+  app.addContentTypeParser("application/x-www-form-urlencoded", { parseAs: "string", bodyLimit: 8192 }, (_req, body, done) => {
+    done(null, Object.fromEntries(new URLSearchParams(String(body))));
+  });
+}
+
 export function registerSiteRoutes(
   app: FastifyInstance,
   d: { readers: SiteReader[]; moodleToken: MoodleToken; moodleSite: string; scheduler: Scheduler; fetchImpl?: typeof fetch; onConnected?: () => void },
 ) {
+  addFormParser(app);
   app.get("/sites/status", async () => d.readers.map((r) => ({ id: r.id, label: r.label, auth: r.auth, origin: r.origin, ...r.status() })));
+
+  // Opened as a page in the signed-in browser: goes straight to QMplus's app-launch page, which
+  // (with confirmed=1) shows a "launch the app" link instead of redirecting to the app.
+  app.get("/sites/moodle/start", async (_req, reply) => {
+    const { launch_url } = d.moodleToken.launch();
+    return reply.redirect(`${launch_url}&confirmed=1`);
+  });
 
   app.get("/sites/moodle/connect", async () => {
     const { launch_url } = d.moodleToken.launch();
@@ -26,6 +42,11 @@ export function registerSiteRoutes(
 
   const TokenBody = z.object({ url: z.string().min(10).max(4000) });
   app.post("/sites/moodle/token", async (req, reply) => {
+    const isForm = String(req.headers["content-type"] ?? "").startsWith("application/x-www-form-urlencoded");
+    const page = (title: string, text: string) =>
+      reply
+        .type("text/html")
+        .send(`<!doctype html><meta charset="utf-8"><title>${title}</title><body style="font:16px -apple-system,sans-serif;max-width:32em;margin:4em auto;line-height:1.5"><h2>${title}</h2><p>${text.replace(/[<>&]/g, "")}</p>`);
     let body: unknown = req.body;
     if (typeof body === "string") {
       try {
@@ -40,6 +61,7 @@ export function registerSiteRoutes(
     try {
       token = d.moodleToken.decode(parsed.data.url);
     } catch (err) {
+      if (isForm) return page("QMplus not connected", (err as Error).message);
       return reply.code(400).send({ error: (err as Error).message });
     }
     try {
@@ -49,8 +71,10 @@ export function registerSiteRoutes(
       d.moodleToken.save({ token, site: d.moodleSite, userid: info.userid, obtained_at: new Date().toISOString() });
       d.onConnected?.();
       void d.scheduler.runAll();
+      if (isForm) return page("QMplus connected", "The assistant will now read your courses about once an hour. You can close this tab.");
       return { connected: true, name: info.fullname ?? null };
     } catch (err) {
+      if (isForm) return page("QMplus not connected", `QMplus refused the token: ${(err as Error).message}`);
       return reply.code(400).send({ error: `QMplus refused the token: ${(err as Error).message}` });
     }
   });
@@ -86,4 +110,4 @@ export function siteCorsHeaders(origin: string | undefined, moodleSite: string):
   };
 }
 
-export const SITE_HANDOFF_ROUTES = ["/sites/moodle/connect", "/sites/moodle/token", "/sites/moodle/paste"];
+export const SITE_HANDOFF_ROUTES = ["/sites/moodle/start", "/sites/moodle/connect", "/sites/moodle/token", "/sites/moodle/paste"];
