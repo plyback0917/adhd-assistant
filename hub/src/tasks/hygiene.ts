@@ -114,6 +114,21 @@ function setAuto(
     .run(id, t, t, auto, reason, t);
 }
 
+/** Tasks Scott (or an undo) put back by hand: never merged away, dropped as noise or expired again. */
+export function isKept(store: Store, id: number): boolean {
+  return meta(store, id)?.auto === "kept";
+}
+
+/** Keeps a task: reopens it if it was dropped and shields it from automatic clean-up. */
+export function keepTask(store: Store, id: number, now: Date): boolean {
+  ensureSchema(store.db);
+  const t = store.getTask(id);
+  if (!t) return false;
+  if (t.status === "dropped") store.setTaskStatus(id, "open");
+  setAuto(store, id, "kept", "kept by hand", now);
+  return true;
+}
+
 /** Follows merges to the task a row was folded into. */
 export function canonicalId(store: Store, id: number): number {
   ensureSchema(store.db);
@@ -342,6 +357,7 @@ export function undoMerge(store: Store, mergeId: number, now: Date): boolean {
     if (into && into.status !== before.status)
       store.setTaskStatus(m.into_id, before.status);
     store.setTaskStatus(m.from_id, m.from_status as Task["status"]);
+    setAuto(store, m.from_id, "kept", `merge #${mergeId} undone`, now);
     store.db
       .prepare(`UPDATE task_merges SET undone_at=? WHERE id=?`)
       .run(now.toISOString(), mergeId);
@@ -483,6 +499,7 @@ export function resolveTask(
     if (
       sourceRank(inc.source) > sourceRank(t.source) &&
       !isProtected(t.source) &&
+      !isKept(store, target) &&
       t.status === "open"
     ) {
       // Mail beats a screen capture: the new task becomes the main one.
@@ -619,7 +636,7 @@ export function expire(store: Store, now: Date): ExpireResult {
     )
     .get();
   for (const t of store.openTasks()) {
-    if (isProtected(t.source)) continue;
+    if (isProtected(t.source) || isKept(store, t.id)) continue;
     const f = features(t);
     const m = meta(store, t.id);
     const lastSeen = Date.parse(m?.last_seen_at ?? t.updated_at);
@@ -725,6 +742,7 @@ export function cleanup(
     }
     // 2. Noise: window titles with no action, and web-form questions captured in bursts.
     const dropNoise = (t: Task, why: string) => {
+      if (isKept(store, t.id)) return;
       store.setTaskStatus(t.id, "dropped");
       setAuto(store, t.id, "noise", why, now);
       t.status = "dropped";
@@ -768,6 +786,10 @@ export function cleanup(
     const feats = new Map(order.map((t) => [t.id, features(t)]));
     const groups: Array<{ members: Task[]; reasons: string[] }> = [];
     for (const t of order) {
+      if (isKept(store, t.id)) {
+        groups.push({ members: [t], reasons: [] });
+        continue;
+      }
       let best: { g: (typeof groups)[number]; c: Comparison } | null = null;
       for (const g of groups) {
         let hit: Comparison | null = null;

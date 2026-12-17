@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import type { Store } from "../db.js";
-import { type TaskHygiene, cleanup, ensureSchema, undoMerge } from "./hygiene.js";
+import { type TaskHygiene, cleanup, ensureSchema, keepTask, undoMerge } from "./hygiene.js";
 
 export function registerTaskHygieneRoutes(app: FastifyInstance, deps: { store: Store; hygiene: TaskHygiene; now: () => Date }) {
   const { store, now } = deps;
@@ -25,5 +25,11 @@ export function registerTaskHygieneRoutes(app: FastifyInstance, deps: { store: S
   app.post("/tasks/merges/:id/undo", async (req, reply) => {
     const ok = undoMerge(store, Number((req.params as { id: string }).id), now());
     return ok ? { ok } : reply.code(404).send({ error: "no such merge, or already undone" });
+  });
+
+  // Keep a task: reopen it and stop the automatic clean-up from merging, dropping or expiring it.
+  app.post("/tasks/:id/keep", async (req, reply) => {
+    const ok = keepTask(store, Number((req.params as { id: string }).id), now());
+    return ok ? { ok } : reply.code(404).send({ error: "no such task" });
   });
 }
