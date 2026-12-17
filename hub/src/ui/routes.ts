@@ -8,11 +8,15 @@ import { captureState } from "../activity/routes.js";
 import { daySummary } from "../activity/nudges.js";
 import { buildTimeline } from "../activity/timeline.js";
 import { dayBounds, dayIn, minutesIn } from "../tz.js";
+import type { BreakdownEngine } from "../breakdown/engine.js";
+import { isPastAppointment } from "../breakdown/classify.js";
 import { type PlanStore, type StoredPlan, parsePlan } from "./plan.js";
 
 export interface UiDeps {
   store: Store;
   plans: PlanStore;
+  /** Optional so older callers and tests still work; the server always passes it. */
+  breakdowns?: BreakdownEngine;
   now: () => Date;
   /** Starts writing a plan in the background (shared with any plan already being written). */
   refreshPlan: (force: boolean) => void;
@@ -77,7 +81,7 @@ export function buildToday(deps: UiDeps, skip: ReadonlySet<number> = new Set()) 
 
   // One focus task: what it saw you working on, else the plan's first must-do, else the nearest deadline.
   // Tasks set aside with "Not now" are left out of the focus choice (they stay in the plan).
-  const open = new Map(tasks.filter((x) => !skip.has(x.id)).map((x) => [x.id, x]));
+  const open = new Map(tasks.filter((x) => !skip.has(x.id) && !isPastAppointment(x, t)).map((x) => [x.id, x]));
   let focusId: number | null = null;
   let focusWhy: "doing" | "plan" | "due" | null = null;
   if (guess?.task_id && open.has(guess.task_id) && guess.confidence >= config.guessAskBelow) {
@@ -106,6 +110,7 @@ export function buildToday(deps: UiDeps, skip: ReadonlySet<number> = new Set()) 
         why: focusWhy,
         first_step: focusPlan?.first_step ?? null,
         resume: store.latestResumePoint(focusTask.id),
+        breakdown: deps.breakdowns ? deps.breakdowns.view(focusTask, t) : null,
         minutes_left: focusTask.due_at ? minutesBetween(t.toISOString(), focusTask.due_at) : null,
       }
     : null;

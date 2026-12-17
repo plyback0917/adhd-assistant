@@ -16,6 +16,8 @@ export interface Task {
   status: TaskStatus;
   notes: string | null;
   url: string | null;
+  /** Assignment brief, rubric or other source text (QMplus etc.), at most 6,000 characters. */
+  details?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -200,7 +202,14 @@ export function openDb(file: string) {
   db.exec(SCHEMA);
   db.exec(ACTIVITY_SCHEMA);
   db.exec(MEMORY_SCHEMA);
+  ensureColumn(db, "tasks", "details", "TEXT");
   return new Store(db);
+}
+
+/** Adds a column only if it is missing, so the migration is safe to run on every start. */
+export function ensureColumn(db: Database.Database, table: string, column: string, decl: string): void {
+  const cols = db.pragma(`table_info(${table})`) as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`);
 }
 
 export class Store {
@@ -239,7 +248,10 @@ export class Store {
     source_ref: string | null;
     notes?: string | null;
     url?: string | null;
+    /** Kept as it is when left out, so a re-sync without the brief never wipes it. */
+    details?: string | null;
   }): number {
+    const details = t.details == null ? null : t.details.slice(0, 6000);
     if (t.source_ref) {
       const existing = this.db.prepare(`SELECT id FROM tasks WHERE source_ref = ?`).get(t.source_ref) as
         | { id: number }
@@ -247,19 +259,19 @@ export class Store {
       if (existing) {
         this.db
           .prepare(
-            `UPDATE tasks SET title=@title, due_at=@due_at, notes=@notes, url=@url,
+            `UPDATE tasks SET title=@title, due_at=@due_at, notes=@notes, url=@url, details=COALESCE(@details, details),
              updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=@id`,
           )
-          .run({ notes: null, url: null, ...t, id: existing.id });
+          .run({ notes: null, url: null, ...t, details, id: existing.id });
         return existing.id;
       }
     }
     const r = this.db
       .prepare(
-        `INSERT INTO tasks (title, due_at, source, source_ref, notes, url)
-         VALUES (@title, @due_at, @source, @source_ref, @notes, @url)`,
+        `INSERT INTO tasks (title, due_at, source, source_ref, notes, url, details)
+         VALUES (@title, @due_at, @source, @source_ref, @notes, @url, @details)`,
       )
-      .run({ notes: null, url: null, ...t });
+      .run({ notes: null, url: null, ...t, details });
     return Number(r.lastInsertRowid);
   }
 
@@ -283,6 +295,10 @@ export class Store {
       )
       .run({ ...p, context: JSON.stringify(p.context) });
     return Number(r.lastInsertRowid);
+  }
+
+  deleteResumePoint(id: number) {
+    this.db.prepare(`DELETE FROM resume_points WHERE id=?`).run(id);
   }
 
   getState(key: string): string | null {
