@@ -35,6 +35,10 @@ import { summaryLines } from "./activity/timeline.js";
 import { dayIn } from "./tz.js";
 import { PlanStore } from "./ui/plan.js";
 import { registerUiRoutes, registerWebApp } from "./ui/routes.js";
+import { FocusStore } from "./focus/store.js";
+import { focusPolicy } from "./focus/policy.js";
+import { registerFocusRoutes } from "./focus/routes.js";
+import { checkTransitions } from "./focus/transitions.js";
 import { type Embedder, ollamaEmbedder } from "./memory/embed.js";
 import { MemoryWorker } from "./memory/distill.js";
 import { registerMemoryRoutes } from "./memory/routes.js";
@@ -123,6 +127,10 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
     () => config.timezone,
     now,
   );
+  // Focus blocks and "Work with me": notifications wait while one runs.
+  const focus = new FocusStore(store.db);
+  const policy = focusPolicy(focus);
+  alerts.setPolicy(policy);
   const moodleToken = opts.moodleToken ?? new MoodleToken(config.moodleUrl, config.moodleTokenPath);
   const readers = allowedReaders(
     [
@@ -249,6 +257,9 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
     }
     return reply.code(401).send({ error: "unauthorized" });
   });
+
+  // Before the task routes, so its done-log hook sees /tasks/:id/done.
+  registerFocusRoutes(app, { store, focus, alerts, now, tz: () => config.timezone });
 
   app.get("/health", async () => ({ ok: true, google: googleAuth.status() }));
 
@@ -539,6 +550,7 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
   });
   registerUiRoutes(app, {
     store,
+    focus,
     plans,
     breakdowns,
     now,
@@ -598,7 +610,9 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
     } catch (err) {
       app.log.error({ err }, "task clean-up failed");
     }
-    checkNudges(store, alerts, t, tz, config.universityDomains);
+    checkTransitions(store, alerts, t, tz);
+    // Nudges about drifting make no sense inside a focus block he started himself.
+    if (policy.protectedSession(t) === null) checkNudges(store, alerts, t, tz, config.universityDomains);
     checkDailySummary(store, alerts, t, tz, config.dailySummaryHour, config.universityDomains);
     if (t.getTime() - lastPrune >= 3600_000) {
       lastPrune = t.getTime();
@@ -618,10 +632,11 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
       everyMinutes: config.guessEveryMinutes,
       askBelow: config.guessAskBelow,
       universityDomains: config.universityDomains,
+      protected: policy.protectedSession(t) !== null,
     });
   };
 
-  return { app, store, llm, scheduler, alerts, googleAuth, checkGoogleAuth, minuteCheck, memory, bootstrap, breakdowns };
+  return { app, store, llm, scheduler, alerts, googleAuth, checkGoogleAuth, minuteCheck, memory, bootstrap, breakdowns, focus };
 }
 
 function escapeHtml(s: string) {

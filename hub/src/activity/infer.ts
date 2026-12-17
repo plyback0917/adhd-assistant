@@ -294,6 +294,8 @@ export interface GuessOptions {
   everyMinutes: number;
   askBelow: number;
   universityDomains?: string[];
+  /** True while a focus block runs: no questions then. */
+  protected?: boolean;
 }
 
 /**
@@ -342,7 +344,7 @@ export async function updateGuess(
 
   const id = a.addGuess({ ...draft, at: now.toISOString(), source, fingerprint: fp });
   const stored = a.getGuess(id)!;
-  if (stored.question && alerts && shouldAsk(store, ctx, now, timezone)) {
+  if (stored.question && alerts && !opts.protected && shouldAsk(store, ctx, now, timezone)) {
     store.setState("guess:lastAsked", now.toISOString());
     alerts.raise({
       kind: "guess",
