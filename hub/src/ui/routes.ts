@@ -29,6 +29,34 @@ export interface UiDeps {
   planRunning: () => boolean;
 }
 
+/**
+ * A fingerprint of the web app's files, taken once when the hub starts (an install restarts it).
+ * Open windows compare it on each poll and reload themselves when it changes.
+ */
+let webVersion: string | null = null;
+export function appVersion(root = fileURLToPath(new URL("../../web/", import.meta.url))): string {
+  if (webVersion) return webVersion;
+  let latest = 0;
+  let count = 0;
+  const walk = (dir: string) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = `${dir}/${e.name}`;
+      if (e.isDirectory()) walk(p);
+      else {
+        count++;
+        latest = Math.max(latest, fs.statSync(p).mtimeMs);
+      }
+    }
+  };
+  try {
+    walk(root.replace(/\/$/, ""));
+  } catch {
+    // no web folder (tests): any constant will do
+  }
+  webVersion = `${Math.round(latest)}-${count}`;
+  return webVersion;
+}
+
 /** Alert kinds the app shows elsewhere (questions) or that are only for notifications. */
 const HIDDEN_ALERT_KINDS = new Set(["guess", "leave", "checkin"]);
 const minutesBetween = (a: string | number, b: string | number) => Math.max(0, Math.round((Date.parse(String(b)) - Date.parse(String(a))) / 60_000));
@@ -160,6 +188,7 @@ export function buildToday(deps: UiDeps, skip: ReadonlySet<number> = new Set()) 
 
   return {
     now: t.toISOString(),
+    app_version: appVersion(),
     day,
     timezone: tz,
     capture: captureState(store, t),
