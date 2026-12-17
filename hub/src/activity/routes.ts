@@ -11,6 +11,7 @@ import { daySummary } from "./nudges.js";
 import { isExcluded } from "./privacy.js";
 import { soundsLikeCommitment } from "./speech.js";
 import { buildTimeline, dailyText, summaryLines } from "./timeline.js";
+import { checkCommitmentNudges, recordCommitments } from "../memory/commitments.js";
 
 export interface ActivityDeps {
   store: Store;
@@ -163,7 +164,12 @@ export function registerActivityRoutes(app: FastifyInstance, { store, llm, alert
     };
     llm
       .triage(event, now().toISOString())
-      .then((t) => t && applyTriage(store, t, { source: "mac.speech", url: null }))
+      .then((t) => {
+        if (!t) return;
+        const ids = applyTriage(store, t, { source: "mac.speech", url: null });
+        // Things said out loud are promises Scott made; remember them as commitments too.
+        recordCommitments(store, t.tasks, ids, { source: "speech", direction: "promised", said_at: batch[0].at });
+      })
       .catch((err) => app.log.error({ err }, "speech triage failed"));
   };
   app.post("/activity/speech", async (req, reply) => {
@@ -258,6 +264,8 @@ export function registerActivityRoutes(app: FastifyInstance, { store, llm, alert
         at,
       );
     }
+    // Arriving somewhere: remind of promises tied to that place or the people usually there.
+    if (type === "arrive" && value && config.memoryEnabled) checkCommitmentNudges(store, alerts, t, tz(), value);
     return { ok: true, paused: false };
   });
 
@@ -333,10 +341,12 @@ export function registerActivityRoutes(app: FastifyInstance, { store, llm, alert
     if (q.minutes) {
       const m = Number(q.minutes);
       if (!Number.isInteger(m) || m < 1 || m > 24 * 60) return bad(reply, "minutes must be 1-1440");
-      return { deleted: a.deleteRange(new Date(t.getTime() - m * 60_000).toISOString(), new Date(t.getTime() + 60_000).toISOString(), t) };
+      const from = new Date(t.getTime() - m * 60_000).toISOString();
+      const to = new Date(t.getTime() + 60_000).toISOString();
+      return { deleted: { ...a.deleteRange(from, to, t), memories: store.memory.forgetRange(from, to) } };
     }
     if (!q.date || !Day.safeParse(q.date).success) return bad(reply, "date=YYYY-MM-DD or minutes=N is required");
     const [from, to] = dayBounds(q.date, tz());
-    return { deleted: a.deleteRange(from, to, t) };
+    return { deleted: { ...a.deleteRange(from, to, t), memories: store.memory.forgetRange(from, to) } };
   });
 }

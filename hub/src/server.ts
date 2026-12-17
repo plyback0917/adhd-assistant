@@ -20,11 +20,17 @@ import { updateGuess } from "./activity/infer.js";
 import { isExcluded } from "./activity/privacy.js";
 import { summaryLines } from "./activity/timeline.js";
 import { dayIn } from "./tz.js";
+import { type Embedder, ollamaEmbedder } from "./memory/embed.js";
+import { MemoryWorker } from "./memory/distill.js";
+import { registerMemoryRoutes } from "./memory/routes.js";
+import { checkCommitmentNudges } from "./memory/commitments.js";
 
 export interface ServerOptions {
   googleAuth?: GoogleAuth;
   notifier?: Notifier;
   now?: () => Date;
+  /** null turns meaning-based memory search off (keywords only). */
+  embedder?: Embedder | null;
 }
 
 function isLoopback(ip: string) {
@@ -39,7 +45,10 @@ function tokenIs(header: string | undefined, token: string): boolean {
 }
 
 /** Routes the iPhone's token may use: report what happens and pause capture, never read anything. */
-const PHONE_ROUTES = ["/phone/events", "/location", "/capture/pause", "/capture/resume", "/capture/state"];
+const PHONE_ROUTES = ["/phone/events", "/location", "/capture/pause", "/capture/resume", "/capture/state", "/memory/note"];
+
+/** What MEMORY_TOKEN (other AI apps, through the MCP server) may reach: life memory, nothing else. */
+const isMemoryRoute = (path: string) => path === "/memory" || path.startsWith("/memory/") || path === "/commitments" || path.startsWith("/commitments/");
 
 export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm(), opts: ServerOptions = {}) {
   const app = Fastify({ logger: true });
@@ -99,6 +108,11 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
     if (tokenIs(req.headers.authorization, config.hubToken)) return;
     const path = req.url.split("?")[0];
     if (tokenIs(req.headers.authorization, config.phoneToken) && PHONE_ROUTES.includes(path)) return;
+    if (tokenIs(req.headers.authorization, config.memoryToken) && isMemoryRoute(path)) {
+      // Other AI apps may read and add memories, but forgetting stays with Scott's own devices.
+      if (req.method === "DELETE" && process.env.MEMORY_MCP_ALLOW_FORGET !== "1") return reply.code(403).send({ error: "forgetting needs the hub token" });
+      return;
+    }
     return reply.code(401).send({ error: "unauthorized" });
   });
 
@@ -296,7 +310,36 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
 
   app.get("/sync/status", async () => ({ google: googleAuth.status(), connectors: scheduler.snapshot() }));
 
+  const embedder =
+    opts.embedder !== undefined
+      ? opts.embedder
+      : config.memoryEmbedModel
+        ? ollamaEmbedder(config.ollamaUrl, config.memoryEmbedModel, config.memoryEmbedDims)
+        : null;
+  const memory = new MemoryWorker({
+    store,
+    llm,
+    embedder,
+    now,
+    tz: () => config.timezone,
+    log: (msg, err) => app.log.warn({ err }, msg),
+    cfg: {
+      enabled: config.memoryEnabled,
+      rawRetentionHours: config.rawRetentionHours,
+      activityRetentionDays: config.activityRetentionDays,
+      retentionDays: config.memoryRetentionDays,
+      chunkMinutes: config.memoryChunkMinutes,
+      maxPerRun: config.memoryMaxPerRun,
+      maxPerDay: config.memoryMaxPerDay,
+      minBattery: config.memoryMinBattery,
+      nightlyHour: config.memoryNightlyHour,
+      deadlineHours: config.memoryDeadlineHours,
+      universityDomains: config.universityDomains,
+    },
+  });
+
   registerActivityRoutes(app, { store, llm, alerts, now });
+  registerMemoryRoutes(app, { store, llm, embedder, worker: memory, now, tz: () => config.timezone });
 
   /**
    * The always-on part, run every minute: nudges, the evening summary, the best guess at what
@@ -312,7 +355,15 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
     checkDailySummary(store, alerts, t, tz, config.dailySummaryHour, config.universityDomains);
     if (t.getTime() - lastPrune >= 3600_000) {
       lastPrune = t.getTime();
+      // Cut any last episodes before raw data goes, then prune.
+      if (config.memoryEnabled) memory.chunk();
       store.activity.prune(t, config.rawRetentionHours, config.activityRetentionDays);
+      store.memory.prune(t, config.rawRetentionHours, config.memoryRetentionDays);
+    }
+    if (config.memoryEnabled) {
+      checkCommitmentNudges(store, alerts, t, tz);
+      // Background and single-flight: never holds up the minute check.
+      void memory.tick().catch((err) => app.log.error({ err }, "memory tick failed"));
     }
     await updateGuess(store, llm, alerts, t, tz, {
       everyMinutes: config.guessEveryMinutes,
@@ -321,7 +372,7 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
     });
   };
 
-  return { app, store, llm, scheduler, alerts, googleAuth, checkGoogleAuth, minuteCheck };
+  return { app, store, llm, scheduler, alerts, googleAuth, checkGoogleAuth, minuteCheck, memory };
 }
 
 function escapeHtml(s: string) {
