@@ -99,6 +99,12 @@ export function refresh() {
         (d) => d.local && Date.now() - Date.parse(d.at) < 60_000 && !(today.done_today ?? []).some((x) => x.title === d.title && x.task_id === d.task_id),
       );
       if (local.length) today.done_today = [...(today.done_today ?? []), ...local];
+      // A new version was installed on the Mac: load it, unless an undo is still open or a box is being typed in.
+      if (store.appVersion && today.app_version && today.app_version !== store.appVersion) {
+        const typing = document.activeElement?.closest?.("input, textarea, select");
+        if (!pending && !typing) return location.reload();
+      }
+      store.appVersion ??= today.app_version;
       store.today = today;
       store.error = null;
       // The first-launch sweep (another part of the hub) may not exist yet; ignore it if so.
