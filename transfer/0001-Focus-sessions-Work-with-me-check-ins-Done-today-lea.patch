@@ -1,0 +1,879 @@
+From 3b5f8d84c5480d8c79a3924a4ea834ea9b39a75e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 17 Dec 2026 07:43:41 +0000
+Subject: [PATCH 1/2] Focus sessions, Work with me check-ins, Done today,
+ leave-by warnings and a notification budget
+
+- hub/src/focus: work_sessions, check-ins and done_log tables; routes under /focus/sessions and /done
+- Notifications wait while a session runs (reminders, leave warnings, urgent travel/security still go);
+  one 'While you were focused' summary afterwards; at most four ordinary notifications an hour
+- Two-stage leave-by warnings (wrap up, then time to go) from the next calendar event
+- /today gains session, transition and done_today; questions wait during focus
+- Phone scope allows step lists and focus sessions
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Qu6qi37fkqpsMzpwi7Smg7
+---
+ hub/src/activity/infer.ts    |   4 +-
+ hub/src/focus/policy.ts      |  24 ++++
+ hub/src/focus/routes.ts      | 148 +++++++++++++++++++++++++
+ hub/src/focus/store.ts       | 209 +++++++++++++++++++++++++++++++++++
+ hub/src/focus/transitions.ts |  81 ++++++++++++++
+ hub/src/phone/push.ts        |   1 +
+ hub/src/phone/scope.ts       |   9 ++
+ hub/src/server.ts            |  19 +++-
+ hub/src/sync/alerts.ts       |  48 +++++++-
+ hub/src/ui/routes.ts         |  17 ++-
+ hub/test/focus.test.ts       | 154 ++++++++++++++++++++++++++
+ 11 files changed, 705 insertions(+), 9 deletions(-)
+ create mode 100644 hub/src/focus/policy.ts
+ create mode 100644 hub/src/focus/routes.ts
+ create mode 100644 hub/src/focus/store.ts
+ create mode 100644 hub/src/focus/transitions.ts
+ create mode 100644 hub/test/focus.test.ts
+
+diff --git a/hub/src/activity/infer.ts b/hub/src/activity/infer.ts
+index 0bc0754..b193083 100644
+--- a/hub/src/activity/infer.ts
++++ b/hub/src/activity/infer.ts
+@@ -296,2 +296,4 @@ export interface GuessOptions {
+   universityDomains?: string[];
++  /** True while a focus block runs: no questions then. */
++  protected?: boolean;
+ }
+@@ -344,3 +346,3 @@ export async function updateGuess(
+   const stored = a.getGuess(id)!;
+-  if (stored.question && alerts && shouldAsk(store, ctx, now, timezone)) {
++  if (stored.question && alerts && !opts.protected && shouldAsk(store, ctx, now, timezone)) {
+     store.setState("guess:lastAsked", now.toISOString());
+diff --git a/hub/src/focus/policy.ts b/hub/src/focus/policy.ts
+new file mode 100644
+index 0000000..0fd2093
+--- /dev/null
++++ b/hub/src/focus/policy.ts
+@@ -0,0 +1,24 @@
++import type { Alert } from "../db.js";
++import type { FocusStore } from "./store.js";
++
++/** Kinds that always get through a focus block: his own reminders, leave-now warnings, and anything urgent about travel or security. */
++export function exempt(a: Pick<Alert, "kind" | "severity">): boolean {
++  if (a.kind === "reminder" || a.kind === "leave") return true;
++  return a.severity === "high" && (a.kind === "travel" || a.kind === "security");
++}
++
++export interface FocusPolicy {
++  /** The session id while notifications should wait, else null. */
++  protectedSession(now: Date): number | null;
++}
++
++/** Notifications wait while a session runs, except during a break he asked for. */
++export function focusPolicy(focus: FocusStore): FocusPolicy {
++  return {
++    protectedSession(now) {
++      const s = focus.current(now);
++      if (!s || focus.onBreak(s, now)) return null;
++      return s.id;
++    },
++  };
++}
+diff --git a/hub/src/focus/routes.ts b/hub/src/focus/routes.ts
+new file mode 100644
+index 0000000..b99bd87
+--- /dev/null
++++ b/hub/src/focus/routes.ts
+@@ -0,0 +1,148 @@
++import type { FastifyInstance } from "fastify";
++import { z } from "zod";
++import type { Store } from "../db.js";
++import type { Alerts } from "../sync/alerts.js";
++import { dayBounds, dayIn } from "../tz.js";
++import type { FocusStore, WorkSession } from "./store.js";
++
++export interface FocusDeps {
++  store: Store;
++  focus: FocusStore;
++  alerts: Alerts;
++  now: () => Date;
++  tz: () => string;
++}
++
++const StartBody = z.object({
++  goal: z.string().trim().min(1).max(200),
++  task_id: z.number().int().positive().nullish(),
++  minutes: z.number().int().min(5).max(90).default(25),
++  kind: z.enum(["with_me", "focus"]).default("with_me"),
++  checkin_minutes: z.union([z.literal(0), z.literal(10), z.literal(15), z.literal(25)]).default(15),
++});
++const CheckinBody = z.object({
++  answer: z.enum(["on_it", "drifted", "break", "done"]),
++  note: z.string().trim().max(300).nullish(),
++});
++const EndBody = z.object({ note: z.string().trim().max(300).nullish() }).nullish();
++const ExtendBody = z.object({ minutes: z.number().int().min(5).max(30).default(15) }).nullish();
++
++/** Alerts that have been waiting since the session began (what "End" reveals). */
++function heldSince(store: Store, startedAt: string): number {
++  const row = store.db
++    .prepare(
++      `SELECT COUNT(*) AS n FROM alerts WHERE notified_at IS NULL AND seen_at IS NULL AND created_at >= ? AND kind NOT IN ('guess','reminder','leave')`,
++    )
++    .get(startedAt) as { n: number };
++  return row.n;
++}
++
++/** The session as the app shows it: time left, whether a check-in is due, what has waited. */
++export function sessionView(deps: Pick<FocusDeps, "store" | "focus">, s: WorkSession, now: Date) {
++  const due = deps.focus.checkinDueAt(s);
++  const total = Math.max(1, Math.round((Date.parse(s.planned_end_at) - Date.parse(s.started_at)) / 60_000));
++  const left = Math.max(0, Math.round((Date.parse(s.planned_end_at) - now.getTime()) / 60_000));
++  return {
++    ...s,
++    minutes_total: total,
++    minutes_left: left,
++    over: now.getTime() > Date.parse(s.planned_end_at),
++    checkin_due: Boolean(due && due.getTime() <= now.getTime()),
++    next_checkin_at: due?.toISOString() ?? null,
++    on_break: deps.focus.onBreak(s, now),
++    held: heldSince(deps.store, s.started_at),
++    checkins: deps.focus.checkins(s.id).length,
++  };
++}
++
++export function doneToday(deps: Pick<FocusDeps, "focus">, now: Date, tz: string, day = dayIn(now, tz)) {
++  const [from, to] = dayBounds(day, tz);
++  return deps.focus.done(from, to);
++}
++
++export function registerFocusRoutes(app: FastifyInstance, deps: FocusDeps) {
++  const { focus, store, now } = deps;
++  const id = (req: { params: unknown }) => Number((req.params as { id: string }).id);
++
++  app.post("/focus/sessions", async (req, reply) => {
++    const p = StartBody.safeParse(req.body ?? {});
++    if (!p.success) return reply.code(400).send({ error: p.error.issues });
++    const t = now();
++    const s = focus.start({ ...p.data, checkin_minutes: p.data.kind === "focus" ? 0 : p.data.checkin_minutes }, t);
++    return { session: sessionView(deps, s, t) };
++  });
++
++  app.get("/focus/sessions/current", async () => {
++    const t = now();
++    const s = focus.current(t);
++    return { session: s ? sessionView(deps, s, t) : null };
++  });
++
++  app.get("/focus/sessions", async (req) => {
++    const t = now();
++    const day = String((req.query as { date?: string }).date ?? "") || dayIn(t, deps.tz());
++    const [from, to] = dayBounds(day, deps.tz());
++    return { sessions: focus.between(from, to) };
++  });
++
++  app.post("/focus/sessions/:id/checkins", async (req, reply) => {
++    const p = CheckinBody.safeParse(req.body ?? {});
++    if (!p.success) return reply.code(400).send({ error: p.error.issues });
++    const s = focus.get(id(req));
++    if (!s || s.ended_at) return reply.code(404).send({ error: "no running session" });
++    const t = now();
++    focus.checkin(s.id, p.data.answer, p.data.note ?? null, t);
++    // A break opens the gate: anything held can come through now.
++    if (p.data.answer === "break") void deps.alerts.flush();
++    return { session: sessionView(deps, focus.get(s.id)!, t) };
++  });
++
++  app.post("/focus/sessions/:id/extend", async (req, reply) => {
++    const p = ExtendBody.safeParse(req.body ?? {});
++    const s = focus.extend(id(req), p.success ? (p.data?.minutes ?? 15) : 15);
++    if (!s) return reply.code(404).send({ error: "no running session" });
++    return { session: sessionView(deps, s, now()) };
++  });
++
++  app.post("/focus/sessions/:id/end", async (req, reply) => {
++    const p = EndBody.safeParse(req.body ?? null);
++    const before = focus.get(id(req));
++    if (!before) return reply.code(404).send({ error: "no such session" });
++    const t = now();
++    const held = heldSince(store, before.started_at);
++    const s = focus.end(before.id, t, p.success ? (p.data?.note ?? null) : null)!;
++    const done = focus.done(s.started_at, new Date(t.getTime() + 1000).toISOString());
++    void deps.alerts.flush();
++    return { session: s, done, held };
++  });
++
++  app.post("/focus/sessions/:id/resume", async (req, reply) => {
++    const t = now();
++    const s = focus.resume(id(req), t);
++    if (!s) return reply.code(404).send({ error: "can't resume that session" });
++    return { session: sessionView(deps, s, t) };
++  });
++
++  app.get("/done", async (req) => {
++    const t = now();
++    const day = String((req.query as { date?: string }).date ?? "") || undefined;
++    return { done: doneToday(deps, t, deps.tz(), day) };
++  });
++
++  // "Done today" also counts tasks marked done in the app; undo takes them back off.
++  app.addHook("onResponse", async (req, reply) => {
++    if (req.method !== "POST" || reply.statusCode >= 300) return;
++    const url = req.routeOptions?.url;
++    if (url !== "/tasks/:id/done" && url !== "/tasks/:id/reopen") return;
++    const taskId = id(req);
++    const task = store.getTask(taskId);
++    if (!task) return;
++    const t = now();
++    if (url === "/tasks/:id/done") {
++      const s = focus.current(t);
++      focus.log({ at: t.toISOString(), kind: "task", task_id: taskId, title: task.title, session_id: s?.id ?? null });
++    } else {
++      focus.unlogTask(taskId, new Date(t.getTime() - 24 * 3600_000).toISOString());
++    }
++  });
++}
+diff --git a/hub/src/focus/store.ts b/hub/src/focus/store.ts
+new file mode 100644
+index 0000000..22cad94
+--- /dev/null
++++ b/hub/src/focus/store.ts
+@@ -0,0 +1,209 @@
++import type Database from "better-sqlite3";
++
++export const FOCUS_SCHEMA = `
++CREATE TABLE IF NOT EXISTS work_sessions (
++  id INTEGER PRIMARY KEY,
++  kind TEXT NOT NULL,              -- with_me (body doubling, check-ins) or focus (a quiet block)
++  goal TEXT NOT NULL,
++  task_id INTEGER,
++  started_at TEXT NOT NULL,
++  planned_end_at TEXT NOT NULL,
++  ended_at TEXT,
++  checkin_minutes INTEGER NOT NULL DEFAULT 0,
++  done_note TEXT
++);
++CREATE TABLE IF NOT EXISTS work_checkins (
++  id INTEGER PRIMARY KEY,
++  session_id INTEGER NOT NULL REFERENCES work_sessions(id),
++  at TEXT NOT NULL,
++  answer TEXT NOT NULL,            -- on_it, drifted, break, done
++  note TEXT
++);
++CREATE TABLE IF NOT EXISTS done_log (
++  id INTEGER PRIMARY KEY,
++  at TEXT NOT NULL,
++  kind TEXT NOT NULL,              -- task, note
++  task_id INTEGER,
++  title TEXT NOT NULL,
++  session_id INTEGER
++);
++CREATE INDEX IF NOT EXISTS done_log_at ON done_log(at);
++`;
++
++export type SessionKind = "with_me" | "focus";
++export type CheckinAnswer = "on_it" | "drifted" | "break" | "done";
++
++export interface WorkSession {
++  id: number;
++  kind: SessionKind;
++  goal: string;
++  task_id: number | null;
++  started_at: string;
++  planned_end_at: string;
++  ended_at: string | null;
++  checkin_minutes: number;
++  done_note: string | null;
++}
++
++export interface Checkin {
++  id: number;
++  session_id: number;
++  at: string;
++  answer: CheckinAnswer;
++  note: string | null;
++}
++
++export interface DoneEntry {
++  id: number | null;
++  at: string;
++  kind: "task" | "step" | "note";
++  task_id: number | null;
++  title: string;
++  session_id: number | null;
++}
++
++/** A finished session whose planned end is this long gone is closed at its planned end. */
++const STALE_MS = 60 * 60_000;
++/** A "break" answer lets notifications through for this long. */
++export const BREAK_MS = 10 * 60_000;
++export const MAX_MINUTES = 120;
++
++export class FocusStore {
++  constructor(readonly db: Database.Database) {
++    db.exec(FOCUS_SCHEMA);
++  }
++
++  start(input: { kind: SessionKind; goal: string; task_id?: number | null; minutes: number; checkin_minutes: number }, now: Date): WorkSession {
++    const active = this.current(now);
++    if (active) this.end(active.id, now, null);
++    const end = new Date(now.getTime() + Math.min(input.minutes, MAX_MINUTES) * 60_000);
++    const r = this.db
++      .prepare(
++        `INSERT INTO work_sessions (kind, goal, task_id, started_at, planned_end_at, checkin_minutes) VALUES (?,?,?,?,?,?)`,
++      )
++      .run(input.kind, input.goal, input.task_id ?? null, now.toISOString(), end.toISOString(), input.checkin_minutes);
++    return this.get(Number(r.lastInsertRowid))!;
++  }
++
++  get(id: number): WorkSession | null {
++    return (this.db.prepare(`SELECT * FROM work_sessions WHERE id=?`).get(id) as WorkSession | undefined) ?? null;
++  }
++
++  /** The running session, if any. One left open long past its planned end is closed quietly. */
++  current(now: Date): WorkSession | null {
++    const s = this.db.prepare(`SELECT * FROM work_sessions WHERE ended_at IS NULL ORDER BY id DESC LIMIT 1`).get() as WorkSession | undefined;
++    if (!s) return null;
++    if (now.getTime() - Date.parse(s.planned_end_at) > STALE_MS) {
++      this.db.prepare(`UPDATE work_sessions SET ended_at=? WHERE id=?`).run(s.planned_end_at, s.id);
++      return null;
++    }
++    return s;
++  }
++
++  between(fromIso: string, toIso: string): WorkSession[] {
++    return this.db
++      .prepare(`SELECT * FROM work_sessions WHERE started_at < ? AND COALESCE(ended_at, planned_end_at) >= ? ORDER BY started_at`)
++      .all(toIso, fromIso) as WorkSession[];
++  }
++
++  extend(id: number, minutes: number): WorkSession | null {
++    const s = this.get(id);
++    if (!s || s.ended_at) return null;
++    const cap = Date.parse(s.started_at) + MAX_MINUTES * 60_000;
++    const end = Math.min(cap, Date.parse(s.planned_end_at) + minutes * 60_000);
++    this.db.prepare(`UPDATE work_sessions SET planned_end_at=? WHERE id=?`).run(new Date(end).toISOString(), id);
++    return this.get(id);
++  }
++
++  end(id: number, now: Date, note: string | null): WorkSession | null {
++    const s = this.get(id);
++    if (!s) return null;
++    if (!s.ended_at) this.db.prepare(`UPDATE work_sessions SET ended_at=?, done_note=? WHERE id=?`).run(now.toISOString(), note, id);
++    if (note) this.log({ at: now.toISOString(), kind: "note", task_id: s.task_id, title: note, session_id: id });
++    return this.get(id);
++  }
++
++  /** Undo for "End": reopens a session ended in the last ten minutes. */
++  resume(id: number, now: Date): WorkSession | null {
++    const s = this.get(id);
++    if (!s || !s.ended_at || now.getTime() - Date.parse(s.ended_at) > 10 * 60_000) return null;
++    this.db.prepare(`UPDATE work_sessions SET ended_at=NULL, done_note=NULL WHERE id=?`).run(id);
++    this.db.prepare(`DELETE FROM done_log WHERE session_id=? AND kind='note' AND at >= ?`).run(id, s.ended_at);
++    return this.get(id);
++  }
++
++  checkin(sessionId: number, answer: CheckinAnswer, note: string | null, now: Date): Checkin {
++    const r = this.db
++      .prepare(`INSERT INTO work_checkins (session_id, at, answer, note) VALUES (?,?,?,?)`)
++      .run(sessionId, now.toISOString(), answer, note);
++    return this.db.prepare(`SELECT * FROM work_checkins WHERE id=?`).get(Number(r.lastInsertRowid)) as Checkin;
++  }
++
++  checkins(sessionId: number): Checkin[] {
++    return this.db.prepare(`SELECT * FROM work_checkins WHERE session_id=? ORDER BY at`).all(sessionId) as Checkin[];
++  }
++
++  /** When the next check-in is due, or null when this session has none left. */
++  checkinDueAt(s: WorkSession): Date | null {
++    if (s.kind !== "with_me" || !s.checkin_minutes || s.ended_at) return null;
++    const last = this.checkins(s.id).at(-1);
++    const from = Date.parse(last?.at ?? s.started_at);
++    const due = from + s.checkin_minutes * 60_000;
++    return due < Date.parse(s.planned_end_at) ? new Date(due) : null;
++  }
++
++  onBreak(s: WorkSession, now: Date): boolean {
++    const last = this.checkins(s.id).at(-1);
++    return Boolean(last && last.answer === "break" && now.getTime() - Date.parse(last.at) < BREAK_MS);
++  }
++
++  log(e: Omit<DoneEntry, "id">): number {
++    const r = this.db
++      .prepare(`INSERT INTO done_log (at, kind, task_id, title, session_id) VALUES (?,?,?,?,?)`)
++      .run(e.at, e.kind, e.task_id, e.title, e.session_id);
++    return Number(r.lastInsertRowid);
++  }
++
++  /** Undo of a task "done": drops today's entry for it. */
++  unlogTask(taskId: number, sinceIso: string) {
++    this.db.prepare(`DELETE FROM done_log WHERE kind='task' AND task_id=? AND at >= ?`).run(taskId, sinceIso);
++  }
++
++  logged(fromIso: string, toIso: string): DoneEntry[] {
++    return this.db.prepare(`SELECT * FROM done_log WHERE at >= ? AND at < ? ORDER BY at`).all(fromIso, toIso) as DoneEntry[];
++  }
++
++  /** Steps ticked off in the step lists between the two times (read from the breakdown table). */
++  stepsDone(fromIso: string, toIso: string): DoneEntry[] {
++    let rows: Array<{ task_id: number; steps: string; title: string }> = [];
++    try {
++      rows = this.db
++        .prepare(
++          `SELECT b.task_id, b.steps, t.title FROM task_breakdowns b JOIN tasks t ON t.id=b.task_id`,
++        )
++        .all() as typeof rows;
++    } catch {
++      return []; // no breakdown table (older database or tests)
++    }
++    const out: DoneEntry[] = [];
++    for (const r of rows) {
++      let steps: Array<{ text: string; done_at?: string | null }> = [];
++      try {
++        steps = JSON.parse(r.steps);
++      } catch {
++        continue;
++      }
++      for (const s of steps) {
++        if (s.done_at && s.done_at >= fromIso && s.done_at < toIso) {
++          out.push({ id: null, at: s.done_at, kind: "step", task_id: r.task_id, title: s.text, session_id: null });
++        }
++      }
++    }
++    return out;
++  }
++
++  /** Everything finished between the two times: tasks, steps and session notes, oldest first. */
++  done(fromIso: string, toIso: string): DoneEntry[] {
++    return [...this.logged(fromIso, toIso), ...this.stepsDone(fromIso, toIso)].sort((a, b) => a.at.localeCompare(b.at));
++  }
++}
+diff --git a/hub/src/focus/transitions.ts b/hub/src/focus/transitions.ts
+new file mode 100644
+index 0000000..69b0b68
+--- /dev/null
++++ b/hub/src/focus/transitions.ts
+@@ -0,0 +1,81 @@
++import type { Store } from "../db.js";
++import type { Alerts } from "../sync/alerts.js";
++import { minutesIn } from "../tz.js";
++
++const ONLINE = /(https?:\/\/|zoom|teams|meet\.google|webex|online|virtual)/i;
++export const DEFAULT_TRAVEL_MIN = 15;
++const SETTLE_MIN = 5;
++const WARN_AHEAD_MIN = 10;
++
++export interface Transition {
++  title: string;
++  starts_at: string;
++  location: string | null;
++  online: boolean;
++  travel_minutes: number;
++  leave_by: string;
++  minutes_to_leave: number;
++  stage: "later" | "wrap_up" | "go" | "late";
++}
++
++/** When to leave for an event: start minus travel (none online or with no place) minus five minutes to settle. */
++export function leaveBy(e: { starts_at: string; location: string | null }): { at: Date; travel: number; online: boolean } {
++  const online = !e.location || ONLINE.test(e.location);
++  const travel = online ? 0 : DEFAULT_TRAVEL_MIN;
++  return { at: new Date(Date.parse(e.starts_at) - (travel + SETTLE_MIN) * 60_000), travel, online };
++}
++
++/** The next timed event in the coming three hours, with its leave-by time and how close it is. */
++export function nextTransition(store: Store, now: Date): Transition | null {
++  const events = store
++    .eventsBetween(now.toISOString(), new Date(now.getTime() + 3 * 3600_000).toISOString(), 10)
++    .filter((e) => !e.all_day && e.starts_at && Date.parse(e.starts_at) > now.getTime());
++  const e = events[0];
++  if (!e) return null;
++  const lb = leaveBy({ starts_at: e.starts_at!, location: e.location });
++  const mins = Math.round((lb.at.getTime() - now.getTime()) / 60_000);
++  const stage = mins < 0 ? "late" : mins === 0 ? "go" : mins <= WARN_AHEAD_MIN ? "wrap_up" : "later";
++  return {
++    title: e.title,
++    starts_at: e.starts_at!,
++    location: e.location,
++    online: lb.online,
++    travel_minutes: lb.travel,
++    leave_by: lb.at.toISOString(),
++    minutes_to_leave: mins,
++    stage,
++  };
++}
++
++/**
++ * Two warnings per event, run every minute: "wrap up" ten minutes before leave-by, then
++ * "time to go" at leave-by. Each is keyed per event and stage, so it goes off once.
++ */
++export function checkTransitions(store: Store, alerts: Alerts, now: Date, tz: string) {
++  const t = nextTransition(store, now);
++  if (!t) return;
++  const at = new Date(t.starts_at);
++  const hhmm = (() => {
++    const m = minutesIn(at, tz);
++    return `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
++  })();
++  const what = t.online ? "join" : "leave";
++  const key = `leave:${t.starts_at}:${t.title.slice(0, 60)}`;
++  if (t.stage === "wrap_up") {
++    alerts.raise({
++      kind: "leave",
++      severity: "normal",
++      title: `Wrap up: ${t.title} at ${hhmm}`.slice(0, 160),
++      body: `Time to ${what} in ${t.minutes_to_leave} min. Note where you are so you can pick it up later.`,
++      dedupe_key: `${key}:wrap`,
++    });
++  } else if (t.stage === "go" || (t.stage === "late" && t.minutes_to_leave > -5)) {
++    alerts.raise({
++      kind: "leave",
++      severity: "high",
++      title: `Time to ${what}: ${t.title} at ${hhmm}`.slice(0, 160),
++      body: t.location && !t.online ? t.location.slice(0, 160) : null,
++      dedupe_key: `${key}:go`,
++    });
++  }
++}
+diff --git a/hub/src/phone/push.ts b/hub/src/phone/push.ts
+index cecdbc8..a20913b 100644
+--- a/hub/src/phone/push.ts
++++ b/hub/src/phone/push.ts
+@@ -67,2 +67,3 @@ export const DEFAULT_PUSH_KINDS = [
+   "travel",
++  "leave",
+   "security",
+diff --git a/hub/src/phone/scope.ts b/hub/src/phone/scope.ts
+index e7c5f83..c89925d 100644
+--- a/hub/src/phone/scope.ts
++++ b/hub/src/phone/scope.ts
+@@ -12,2 +12,11 @@ const APP_ROUTES: Array<[string, RegExp]> = [
+   ["POST", /^\/tasks\/\d+\/(done|reopen)$/],
++  // Step lists and focus sessions ("Work with me"), so the phone can run them too
++  ["GET", /^\/tasks\/\d+\/breakdown$/],
++  ["POST", /^\/tasks\/\d+\/steps\/\d+\/(done|split)$/],
++  ["DELETE", /^\/tasks\/\d+\/steps\/\d+\/done$/],
++  ["POST", /^\/tasks\/\d+\/(stuck|breakdown\/undo)$/],
++  ["GET", /^\/focus\/sessions(\/current)?$/],
++  ["POST", /^\/focus\/sessions$/],
++  ["POST", /^\/focus\/sessions\/\d+\/(checkins|extend|end|resume)$/],
++  ["GET", /^\/done$/],
+   ["GET", /^\/guesses$/],
+diff --git a/hub/src/server.ts b/hub/src/server.ts
+index 54c3c8a..7128728 100644
+--- a/hub/src/server.ts
++++ b/hub/src/server.ts
+@@ -37,2 +37,6 @@ import { PlanStore } from "./ui/plan.js";
+ import { registerUiRoutes, registerWebApp } from "./ui/routes.js";
++import { FocusStore } from "./focus/store.js";
++import { focusPolicy } from "./focus/policy.js";
++import { registerFocusRoutes } from "./focus/routes.js";
++import { checkTransitions } from "./focus/transitions.js";
+ import { type Embedder, ollamaEmbedder } from "./memory/embed.js";
+@@ -123,2 +127,6 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
+   );
++  // Focus blocks and "Work with me": notifications wait while one runs.
++  const focus = new FocusStore(store.db);
++  const policy = focusPolicy(focus);
++  alerts.setPolicy(policy);
+   const moodleToken = opts.moodleToken ?? new MoodleToken(config.moodleUrl, config.moodleTokenPath);
+@@ -250,2 +258,5 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
+ 
++  // Before the task routes, so its done-log hook sees /tasks/:id/done.
++  registerFocusRoutes(app, { store, focus, alerts, now, tz: () => config.timezone });
++
+   app.get("/health", async () => ({ ok: true, google: googleAuth.status() }));
+@@ -539,2 +550,3 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
+     store,
++    focus,
+     plans,
+@@ -591,3 +603,5 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
+     checkReminders(store.phone, alerts, t);
+-    checkNudges(store, alerts, t, tz, config.universityDomains);
++    checkTransitions(store, alerts, t, tz);
++    // Nudges about drifting make no sense inside a focus block he started himself.
++    if (policy.protectedSession(t) === null) checkNudges(store, alerts, t, tz, config.universityDomains);
+     checkDailySummary(store, alerts, t, tz, config.dailySummaryHour, config.universityDomains);
+@@ -611,2 +625,3 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
+       universityDomains: config.universityDomains,
++      protected: policy.protectedSession(t) !== null,
+     });
+@@ -614,3 +629,3 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
+ 
+-  return { app, store, llm, scheduler, alerts, googleAuth, checkGoogleAuth, minuteCheck, memory, bootstrap, breakdowns };
++  return { app, store, llm, scheduler, alerts, googleAuth, checkGoogleAuth, minuteCheck, memory, bootstrap, breakdowns, focus };
+ }
+diff --git a/hub/src/sync/alerts.ts b/hub/src/sync/alerts.ts
+index 6c5ee16..0678fd7 100644
+--- a/hub/src/sync/alerts.ts
++++ b/hub/src/sync/alerts.ts
+@@ -4,2 +4,3 @@ import { dayIn, hourIn } from "../tz.js";
+ import { titleRef } from "../agent/apply-triage.js";
++import { type FocusPolicy, exempt } from "../focus/policy.js";
+ 
+@@ -40,2 +41,4 @@ const WINDOW_MS = 10 * 60_000;
+ const MAX_PER_WINDOW = 3;
++/** The notification budget: at most this many an hour, whatever the ten-minute window allows. */
++const MAX_PER_HOUR = 4;
+ const QUIET_START = 23;
+@@ -51,2 +54,7 @@ export class Alerts {
+   private again = false;
++  private policy: FocusPolicy | null = null;
++  /** The focus session that last held notifications back, so its end can send one summary. */
++  private heldFor: number | null = null;
++  /** When each budgeted notification went out (a summary counts once), for the hourly cap. */
++  private sent: number[] = [];
+ 
+@@ -59,2 +67,7 @@ export class Alerts {
+ 
++  /** While a focus or "Work with me" session runs, only exempt kinds pop up; the rest wait. */
++  setPolicy(policy: FocusPolicy | null) {
++    this.policy = policy;
++  }
++
+   raise(a: AlertInput): number | null {
+@@ -90,4 +103,5 @@ export class Alerts {
+     const nowIso = now.toISOString();
+-    // Reminders he asked for are never held back by quiet hours or the rate limit.
+-    for (const a of all.filter((x) => x.kind === "reminder")) {
++    // Reminders he asked for, and leave-now warnings, are never held back by quiet hours, focus or the budget.
++    const always = (x: Alert) => x.kind === "reminder" || x.kind === "leave";
++    for (const a of all.filter(always)) {
+       await this.notify(a.title, a.body ?? "", meta(a));
+@@ -95,6 +109,30 @@ export class Alerts {
+     }
+-    const pending = all.filter((a) => a.kind !== "reminder" && (!quiet || a.severity === "high" || a.kind === "nudge-late"));
++    let pending = all.filter((a) => !always(a) && (!quiet || a.severity === "high" || a.kind === "nudge-late"));
++    const held = this.policy?.protectedSession(now) ?? null;
++    if (held !== null) {
++      // Protected focus: urgent travel and security only; the rest waits for the end.
++      this.heldFor = held;
++      pending = pending.filter(exempt);
++    } else if (this.heldFor !== null) {
++      this.heldFor = null;
++      // Focus just ended: one calm summary instead of a burst.
++      const waiting = pending.filter((a) => a.kind !== "guess");
++      if (waiting.length >= 2) {
++        await this.notify(`While you were focused: ${waiting.length} things`, waiting.map((a) => a.title).slice(0, 3).join(" · "), {
++          kind: "summary",
++          severity: waiting.some((a) => a.severity === "high") ? "high" : "normal",
++          dedupe_key: `summary:focus:${nowIso}`,
++        });
++        this.store.markAlertsNotified(
++          waiting.map((a) => a.id),
++          nowIso,
++        );
++        return;
++      }
++    }
+     if (!pending.length) return;
+     const used = this.store.notifiedSince(new Date(now.getTime() - WINDOW_MS).toISOString());
+-    let room = Math.max(0, MAX_PER_WINDOW - used);
++    this.sent = this.sent.filter((x) => x > now.getTime() - 3600_000);
++    const usedHour = this.sent.length;
++    let room = Math.max(0, Math.min(MAX_PER_WINDOW - used, MAX_PER_HOUR - usedHour));
+     if (!room) return;
+@@ -106,2 +144,3 @@ export class Alerts {
+       this.store.markAlertsNotified([a.id], nowIso);
++      this.sent.push(now.getTime());
+       room--;
+@@ -109,2 +148,3 @@ export class Alerts {
+     if (rest.length && room > 0) {
++      this.sent.push(now.getTime());
+       await this.notify(`${rest.length} more need you`, rest.map((a) => a.title).slice(0, 3).join(" · "), {
+diff --git a/hub/src/ui/routes.ts b/hub/src/ui/routes.ts
+index 7fb9645..a74acf3 100644
+--- a/hub/src/ui/routes.ts
++++ b/hub/src/ui/routes.ts
+@@ -14,2 +14,5 @@ import { priorityScore, weightOf } from "../breakdown/priority.js";
+ import { type PlanStore, type StoredPlan, parsePlan } from "./plan.js";
++import type { FocusStore } from "../focus/store.js";
++import { doneToday, sessionView } from "../focus/routes.js";
++import { nextTransition } from "../focus/transitions.js";
+ 
+@@ -18,2 +21,4 @@ export interface UiDeps {
+   plans: PlanStore;
++  /** Focus sessions and the done log; optional so older tests still work. */
++  focus?: FocusStore;
+   /** Optional so older callers and tests still work; the server always passes it. */
+@@ -27,3 +32,3 @@ export interface UiDeps {
+ /** Alert kinds the app shows elsewhere (questions) or that are only for notifications. */
+-const HIDDEN_ALERT_KINDS = new Set(["guess"]);
++const HIDDEN_ALERT_KINDS = new Set(["guess", "leave"]);
+ const minutesBetween = (a: string | number, b: string | number) => Math.max(0, Math.round((Date.parse(String(b)) - Date.parse(String(a))) / 60_000));
+@@ -150,2 +155,7 @@ export function buildToday(deps: UiDeps, skip: ReadonlySet<number> = new Set())
+ 
++  // A running focus block or "Work with me" session; questions wait until it ends or he takes a break.
++  const running = deps.focus?.current(t) ?? null;
++  const session = running && deps.focus ? sessionView({ store, focus: deps.focus }, running, t) : null;
++  const quiet = Boolean(session && !session.on_break);
++
+   return {
+@@ -171,3 +181,6 @@ export function buildToday(deps: UiDeps, skip: ReadonlySet<number> = new Set())
+     alerts: { items: unseen.slice(0, 5), more: Math.max(0, unseen.length - 5) },
+-    questions,
++    questions: quiet ? [] : questions,
++    session,
++    transition: nextTransition(store, t),
++    done_today: deps.focus ? doneToday({ focus: deps.focus }, t, tz, day) : [],
+     can_wait_count: plan?.can_wait.length ?? 0,
+diff --git a/hub/test/focus.test.ts b/hub/test/focus.test.ts
+new file mode 100644
+index 0000000..396f2ee
+--- /dev/null
++++ b/hub/test/focus.test.ts
+@@ -0,0 +1,154 @@
++import { beforeAll, describe, expect, it, vi } from "vitest";
++
++vi.hoisted(() => {
++  process.env.HUB_TOKEN = "test-token";
++  process.env.TZ_NAME = "Europe/London";
++});
++import { openDb } from "../src/db.js";
++import { Alerts } from "../src/sync/alerts.js";
++import { FocusStore } from "../src/focus/store.js";
++import { focusPolicy } from "../src/focus/policy.js";
++import { checkTransitions, leaveBy, nextTransition } from "../src/focus/transitions.js";
++
++let buildServer: typeof import("../src/server.js").buildServer;
++beforeAll(async () => {
++  ({ buildServer } = await import("../src/server.js"));
++});
++const auth = { authorization: "Bearer test-token" };
++
++function makeAlerts(nowIso: string) {
++  const store = openDb(":memory:");
++  const notes: string[] = [];
++  let now = new Date(nowIso);
++  const clock = () => now;
++  const alerts = new Alerts(store, async (t) => void notes.push(t), () => "Europe/London", clock);
++  const focus = new FocusStore(store.db);
++  alerts.setPolicy(focusPolicy(focus));
++  return { store, notes, alerts, focus, clock, setNow: (iso: string) => (now = new Date(iso)) };
++}
++
++const event = (store: ReturnType<typeof openDb>, id: string, title: string, starts: string, location: string | null) =>
++  store.upsertItem({
++    provider: "google",
++    kind: "event",
++    ext_id: id,
++    title,
++    occurred_at: starts,
++    starts_at: starts,
++    ends_at: new Date(Date.parse(starts) + 3600_000).toISOString(),
++    location,
++  });
++
++describe("focus sessions", () => {
++  it("starts, extends within the cap, ends and resumes", () => {
++    const store = openDb(":memory:");
++    const f = new FocusStore(store.db);
++    const t0 = new Date("2026-12-17T10:00:00Z");
++    const s = f.start({ kind: "with_me", goal: "Write 3b", minutes: 90, checkin_minutes: 15 }, t0);
++    expect(f.current(t0)?.id).toBe(s.id);
++    const ext = f.extend(s.id, 30)!;
++    expect(ext.planned_end_at).toBe("2026-12-17T12:00:00.000Z"); // capped at 120 min
++    const ended = f.end(s.id, new Date("2026-12-17T10:40:00Z"), "Proof drafted")!;
++    expect(ended.ended_at).toBeTruthy();
++    expect(f.done("2026-12-17T00:00:00Z", "2026-12-18T00:00:00Z").map((d) => d.title)).toEqual(["Proof drafted"]);
++    expect(f.resume(s.id, new Date("2026-12-17T10:45:00Z"))?.ended_at).toBeNull();
++    expect(f.done("2026-12-17T00:00:00Z", "2026-12-18T00:00:00Z")).toEqual([]);
++  });
++
++  it("knows when a check-in is due and closes sessions left open", () => {
++    const store = openDb(":memory:");
++    const f = new FocusStore(store.db);
++    const t0 = new Date("2026-12-17T10:00:00Z");
++    const s = f.start({ kind: "with_me", goal: "Read", minutes: 45, checkin_minutes: 15 }, t0);
++    expect(f.checkinDueAt(s)?.toISOString()).toBe("2026-12-17T10:15:00.000Z");
++    f.checkin(s.id, "on_it", null, new Date("2026-12-17T10:16:00Z"));
++    expect(f.checkinDueAt(s)?.toISOString()).toBe("2026-12-17T10:31:00.000Z");
++    expect(f.current(new Date("2026-12-17T12:00:00Z"))).toBeNull();
++    expect(f.get(s.id)?.ended_at).toBe("2026-12-17T10:45:00.000Z");
++  });
++});
++
++describe("notification budget", () => {
++  it("holds ordinary alerts during focus, lets leave warnings through, then sends one summary", async () => {
++    const { store, notes, alerts, focus, setNow, clock } = makeAlerts("2026-12-17T10:00:00Z");
++    const s = focus.start({ kind: "focus", goal: "Essay", minutes: 25, checkin_minutes: 0 }, clock());
++    alerts.raise({ kind: "deadline", severity: "normal", title: "Lab due Fri", dedupe_key: "a" });
++    alerts.raise({ kind: "triage", severity: "normal", title: "Email from tutor", dedupe_key: "b" });
++    alerts.raise({ kind: "leave", severity: "high", title: "Time to go", dedupe_key: "c" });
++    alerts.raise({ kind: "travel", severity: "high", title: "Train cancelled", dedupe_key: "d" });
++    await alerts.flush();
++    expect(notes).toEqual(["Time to go", "Train cancelled"]);
++    setNow("2026-12-17T10:20:00Z");
++    focus.end(s.id, clock(), null);
++    await alerts.flush();
++    expect(notes.at(-1)).toBe("While you were focused: 2 things");
++    expect(store.alertsToNotify()).toEqual([]);
++  });
++
++  it("opens the gate during a break", async () => {
++    const { notes, alerts, focus, clock } = makeAlerts("2026-12-17T10:00:00Z");
++    const s = focus.start({ kind: "with_me", goal: "Essay", minutes: 25, checkin_minutes: 10 }, clock());
++    alerts.raise({ kind: "deadline", severity: "normal", title: "Lab due Fri", dedupe_key: "a" });
++    await alerts.flush();
++    expect(notes).toEqual([]);
++    focus.checkin(s.id, "break", null, clock());
++    await alerts.flush();
++    expect(notes).toEqual(["Lab due Fri"]);
++  });
++
++  it("caps ordinary notifications at four an hour", async () => {
++    const { notes, alerts, setNow } = makeAlerts("2026-12-17T10:00:00Z");
++    for (let i = 0; i < 3; i++) alerts.raise({ kind: "x", severity: "normal", title: `A${i}`, dedupe_key: `a${i}` });
++    await alerts.flush();
++    setNow("2026-12-17T10:15:00Z");
++    for (let i = 0; i < 3; i++) alerts.raise({ kind: "x", severity: "normal", title: `B${i}`, dedupe_key: `b${i}` });
++    await alerts.flush();
++    expect(notes).toEqual(["A0", "A1", "A2", "B0"]);
++    setNow("2026-12-17T11:01:00Z");
++    await alerts.flush();
++    expect(notes).toHaveLength(6);
++  });
++});
++
++describe("transitions", () => {
++  it("works out leave-by from place and online links", () => {
++    expect(leaveBy({ starts_at: "2026-12-17T14:00:00Z", location: "Bancroft 1.15" }).at.toISOString()).toBe("2026-12-17T13:40:00.000Z");
++    expect(leaveBy({ starts_at: "2026-12-17T14:00:00Z", location: "https://zoom.us/j/1" }).at.toISOString()).toBe("2026-12-17T13:55:00.000Z");
++  });
++
++  it("warns twice per event: wrap up, then time to go", async () => {
++    const { store, notes, alerts, setNow, clock } = makeAlerts("2026-12-17T13:25:00Z");
++    event(store, "e1", "Databases lecture", "2026-12-17T14:00:00Z", "Bancroft 1.15");
++    checkTransitions(store, alerts, clock(), "Europe/London");
++    expect(nextTransition(store, clock())?.stage).toBe("later");
++    setNow("2026-12-17T13:31:00Z");
++    checkTransitions(store, alerts, clock(), "Europe/London");
++    checkTransitions(store, alerts, clock(), "Europe/London");
++    setNow("2026-12-17T13:40:00Z");
++    checkTransitions(store, alerts, clock(), "Europe/London");
++    await alerts.flush();
++    expect(notes).toEqual(["Wrap up: Databases lecture at 14:00", "Time to leave: Databases lecture at 14:00"]);
++  });
++});
++
++describe("focus routes", () => {
++  it("runs a Work with me session through /today and logs done tasks", async () => {
++    const now = new Date("2026-12-17T10:00:00Z");
++    const { app, store } = buildServer(openDb(":memory:"), undefined, { now: () => now });
++    const task = store.upsertTask({ title: "Algorithms coursework", due_at: "2026-12-19T17:00:00Z", source: "test", source_ref: "t1" });
++    const started = (
++      await app.inject({ method: "POST", url: "/focus/sessions", headers: auth, payload: { goal: "Write 3b", task_id: task, minutes: 25 } })
++    ).json();
++    expect(started.session).toMatchObject({ kind: "with_me", minutes_left: 25, checkin_minutes: 15 });
++    await app.inject({ method: "POST", url: `/tasks/${task}/done`, headers: auth });
++    const today = (await app.inject({ method: "GET", url: "/today", headers: auth })).json();
++    expect(today.session.goal).toBe("Write 3b");
++    expect(today.questions).toEqual([]);
++    expect(today.done_today.map((d: { title: string }) => d.title)).toEqual(["Algorithms coursework"]);
++    await app.inject({ method: "POST", url: `/tasks/${task}/reopen`, headers: auth });
++    expect((await app.inject({ method: "GET", url: "/done", headers: auth })).json().done).toEqual([]);
++    const end = (await app.inject({ method: "POST", url: `/focus/sessions/${started.session.id}/end`, headers: auth, payload: { note: "3b done" } })).json();
++    expect(end.done.map((d: { title: string }) => d.title)).toEqual(["3b done"]);
++    expect((await app.inject({ method: "GET", url: "/focus/sessions/current", headers: auth })).json().session).toBeNull();
++  });
++});
+-- 
+2.43.0
+
