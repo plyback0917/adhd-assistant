@@ -47,6 +47,8 @@ import type { MacEnv } from "./bootstrap/sources/mac/env.js";
 import { Tailscale } from "./setup/tailscale.js";
 import { googleExpiry, registerSetupRoutes } from "./setup/routes.js";
 import type { PermState } from "./setup/permissions.js";
+import { TaskHygiene } from "./tasks/hygiene.js";
+import { registerTaskHygieneRoutes } from "./tasks/routes.js";
 
 export interface ServerOptions {
   googleAuth?: GoogleAuth;
@@ -315,7 +317,7 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
         .then((t) => {
           if (!t) return;
           store.setTriage(id, t);
-          applyTriage(store, t, { source: e.source, url: e.url ?? null });
+          applyTriage(store, t, { source: e.source, url: e.url ?? null, now: now() });
         })
         .catch((err) => app.log.error({ err, id }, "triage failed"));
     }
@@ -577,6 +579,8 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
       bootstrap.poke();
     },
   });
+  const hygiene = new TaskHygiene(store, alerts, now);
+  registerTaskHygieneRoutes(app, { store, hygiene, now });
 
   /**
    * The always-on part, run every minute: nudges, the evening summary, the best guess at what
@@ -589,6 +593,11 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
     const tz = config.timezone;
     store.expireAlerts(["nudge", "nudge-late", "guess"], new Date(t.getTime() - 30 * 60_000).toISOString());
     checkReminders(store.phone, alerts, t);
+    try {
+      hygiene.tick(t);
+    } catch (err) {
+      app.log.error({ err }, "task clean-up failed");
+    }
     checkNudges(store, alerts, t, tz, config.universityDomains);
     checkDailySummary(store, alerts, t, tz, config.dailySummaryHour, config.universityDomains);
     if (t.getTime() - lastPrune >= 3600_000) {
