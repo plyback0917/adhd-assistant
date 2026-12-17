@@ -20,6 +20,8 @@ import { updateGuess } from "./activity/infer.js";
 import { isExcluded } from "./activity/privacy.js";
 import { summaryLines } from "./activity/timeline.js";
 import { dayIn } from "./tz.js";
+import { TaskHygiene } from "./tasks/hygiene.js";
+import { registerTaskHygieneRoutes } from "./tasks/routes.js";
 
 export interface ServerOptions {
   googleAuth?: GoogleAuth;
@@ -168,7 +170,7 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
         .then((t) => {
           if (!t) return;
           store.setTriage(id, t);
-          applyTriage(store, t, { source: e.source, url: e.url ?? null });
+          applyTriage(store, t, { source: e.source, url: e.url ?? null, now: now() });
         })
         .catch((err) => app.log.error({ err, id }, "triage failed"));
     }
@@ -297,6 +299,8 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
   app.get("/sync/status", async () => ({ google: googleAuth.status(), connectors: scheduler.snapshot() }));
 
   registerActivityRoutes(app, { store, llm, alerts, now });
+  const hygiene = new TaskHygiene(store, alerts, now);
+  registerTaskHygieneRoutes(app, { store, hygiene, now });
 
   /**
    * The always-on part, run every minute: nudges, the evening summary, the best guess at what
@@ -308,6 +312,11 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
     const t = now();
     const tz = config.timezone;
     store.expireAlerts(["nudge", "nudge-late", "guess"], new Date(t.getTime() - 30 * 60_000).toISOString());
+    try {
+      hygiene.tick(t);
+    } catch (err) {
+      app.log.error({ err }, "task clean-up failed");
+    }
     checkNudges(store, alerts, t, tz, config.universityDomains);
     checkDailySummary(store, alerts, t, tz, config.dailySummaryHour, config.universityDomains);
     if (t.getTime() - lastPrune >= 3600_000) {
