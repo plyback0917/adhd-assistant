@@ -23,9 +23,10 @@ export function applyFound(ctx: SyncContext, site: string, label: string, items:
   const primed = store.getState(`${site}:primed`) === "1";
   // Before the first full poll, everything found was already there: file it as seen, so the
   // menu doesn't fill with hundreds of old announcements and materials.
-  const raise = (a: Parameters<typeof alerts.raise>[0]) => {
-    const id = alerts.raise({ ...a, silent: !primed });
-    if (id !== null && !primed) store.markAlertSeen(id);
+  const raise = (a: Parameters<typeof alerts.raise>[0], baseline = false) => {
+    const quiet = !primed || baseline;
+    const id = alerts.raise({ ...a, silent: quiet });
+    if (id !== null && quiet) store.markAlertSeen(id);
   };
   let created = 0;
   let changed = 0;
@@ -40,7 +41,7 @@ export function applyFound(ctx: SyncContext, site: string, label: string, items:
         body: it.note ?? it.details?.slice(0, 200) ?? null,
         url: it.url,
         dedupe_key: ref,
-      });
+      }, it.baseline);
       continue;
     }
     const title = it.course ? `${it.course}: ${it.title}` : it.title;

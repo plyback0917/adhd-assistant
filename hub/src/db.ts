@@ -287,6 +287,17 @@ export class Store {
       }
       const [keep, drop] = old.id < cur.id ? [old, cur] : [cur, old];
       this.db.prepare(`UPDATE resume_points SET task_id=? WHERE task_id=?`).run(keep.id, drop.id);
+      // Other tables that point at tasks (the step breakdowns, when that feature is present).
+      const hasBreakdowns = this.db.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_breakdowns'`).get();
+      if (hasBreakdowns) {
+        const kept = this.db.prepare(`SELECT 1 FROM task_breakdowns WHERE task_id=?`).get(keep.id);
+        if (kept) this.db.prepare(`DELETE FROM task_breakdowns WHERE task_id=?`).run(drop.id);
+        else this.db.prepare(`UPDATE task_breakdowns SET task_id=? WHERE task_id=?`).run(keep.id, drop.id);
+      }
+      // Keep the richer copy's brief and link.
+      this.db
+        .prepare(`UPDATE tasks SET details=COALESCE(details, ?), url=COALESCE(url, ?) WHERE id=?`)
+        .run(drop.details ?? null, drop.url, keep.id);
       this.db.prepare(`DELETE FROM tasks WHERE id=?`).run(drop.id);
       this.db.prepare(`UPDATE tasks SET source_ref=? WHERE id=?`).run(newRef, keep.id);
       if (drop.status !== "open" && keep.status === "open") this.setTaskStatus(keep.id, drop.status);
