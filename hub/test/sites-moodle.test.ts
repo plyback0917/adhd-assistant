@@ -279,3 +279,17 @@ describe("QMplus token hand-off", () => {
     expect(cap("x\n".repeat(5000)).length).toBeLessThanOrEqual(6000);
   });
 });
+
+describe("rekeyTask merging a feed task into an API task", () => {
+  it("moves a task breakdown and keeps the API copy's details", () => {
+    const store = openDb(":memory:");
+    const feed = store.upsertTask({ title: "CWK servo", due_at: "2026-12-18T23:59:00.000Z", source: "moodle", source_ref: "moodle:1@x" });
+    const api = store.upsertTask({ title: "CWK servo", due_at: "2026-12-18T23:59:00.000Z", source: "moodle", source_ref: "moodle:assign:2@x", details: "the brief" });
+    const hasTable = store.db.prepare(`SELECT 1 FROM sqlite_master WHERE name='task_breakdowns'`).get();
+    if (hasTable) store.db.prepare(`INSERT INTO task_breakdowns (task_id, type, steps, input_hash, content_hash) VALUES (?, 'x', '[]', 'h', 'h')`).run(api);
+    expect(() => store.rekeyTask("moodle:1@x", "moodle:assign:2@x")).not.toThrow();
+    const rows = store.db.prepare(`SELECT id, details FROM tasks WHERE source='moodle'`).all() as Array<{ id: number; details: string | null }>;
+    expect(rows).toEqual([{ id: feed, details: "the brief" }]);
+    if (hasTable) expect(store.db.prepare(`SELECT task_id FROM task_breakdowns`).all()).toEqual([{ task_id: feed }]);
+  });
+});
