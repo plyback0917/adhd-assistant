@@ -233,6 +233,36 @@ describe("QMplus site reader", () => {
     expect(store.taskByRef("moodle:assign:11")).not.toBeNull();
   });
 
+  it("keeps the brief and the step breakdown when merging a duplicate", async () => {
+    const { store, conn, ctx } = setup();
+    store.db.exec(`CREATE TABLE task_breakdowns (task_id INTEGER PRIMARY KEY REFERENCES tasks(id), steps TEXT)`);
+    store.db.pragma("foreign_keys = ON");
+    const icsId = store.upsertTask({ title: "ECS501: ECS essay", due_at: "2026-12-18T17:00:00.000Z", source: "moodle", source_ref: "moodle:999@qmplus.example.ac.uk" });
+    store.db.prepare(`INSERT INTO task_breakdowns VALUES (?, '[]')`).run(icsId);
+    // The API copy appears under its own ref first (e.g. older poll), then the merge runs.
+    const apiId = store.upsertTask({ title: "ECS501: ECS essay", due_at: "2026-12-18T17:00:00.000Z", source: "moodle", source_ref: "moodle:assign:11", details: "Brief" });
+    store.db.prepare(`INSERT INTO task_breakdowns VALUES (?, '[1]')`).run(apiId);
+    await conn.poll(ctx);
+    const t = store.taskByRef("moodle:assign:11")!;
+    expect(t.id).toBe(icsId);
+    expect(t.details).toContain("2,000 word");
+    expect(store.db.prepare(`SELECT COUNT(*) AS n FROM task_breakdowns`).get()).toEqual({ n: 1 });
+  });
+
+  it("doesn't alert about old posts or materials in a part of the site read for the first time", async () => {
+    let courses = [{ id: 7, shortname: "ECS501", fullname: "Essays", visible: 1 }];
+    const m = fakeMoodle({ core_enrol_get_users_courses: () => courses });
+    const { store, conn, ctx } = setup(m);
+    await conn.poll(ctx);
+    // A course appears later (or the first pass ran out of budget): its old materials stay quiet.
+    courses = [...courses, { id: 8, shortname: "MTH402", fullname: "Maths", visible: 1 }];
+    store.deleteState("moodle:courses");
+    store.deleteState("moodle:heavy");
+    store.deleteState("moodle:forums");
+    await conn.poll(ctx);
+    expect(store.listAlerts(true).filter((a) => a.kind === "resource" || a.kind === "announcement")).toEqual([]);
+  });
+
   it("skips a function QMplus refuses and keeps going", async () => {
     const m = fakeMoodle({ mod_quiz_get_quizzes_by_courses: undefined as unknown as Handler });
     const { store, conn, ctx, reader } = setup(m);

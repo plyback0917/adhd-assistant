@@ -337,6 +337,8 @@ export function moodleReader(o: MoodleReaderOptions): SiteReader {
             const res = await tryCall<{
               discussions: Array<{ id: number; discussion: number; name?: string; subject?: string; message?: string; created?: number; timemodified?: number; userfullname?: string }>;
             }>("mod_forum_get_forum_discussions", { forumid: f.id, sortorder: 1, page: 0, perpage: 5 });
+            const firstRead = !get(`read:forum:${f.id}`);
+            if (res) put(`read:forum:${f.id}`, { at: now.getTime() });
             for (const d of res?.discussions ?? []) {
               if ((d.created ?? d.timemodified ?? 0) < nowS - 21 * 86400) continue;
               const body = cap(htmlToText(d.message), 1500);
@@ -350,6 +352,7 @@ export function moodleReader(o: MoodleReaderOptions): SiteReader {
                 details: body || null,
                 done: true,
                 task: false,
+                baseline: firstRead,
                 note: body.slice(0, 200) || null,
               });
             }
@@ -361,6 +364,8 @@ export function moodleReader(o: MoodleReaderOptions): SiteReader {
           const res = await tryCall<{
             notifications: Array<{ id: number; subject?: string; smallmessage?: string; contexturl?: string; timecreated: number; component?: string }>;
           }>("message_popup_get_popup_notifications", { useridto: info.userid, newestfirst: true, limit: 20, offset: 0 });
+          const firstRead = !get("read:notifications");
+          if (res) put("read:notifications", { at: now.getTime() });
           for (const n of res?.notifications ?? []) {
             if (n.timecreated < nowS - 7 * 86400) continue;
             if (n.component === "mod_forum") continue; // announcements already covered
@@ -374,6 +379,7 @@ export function moodleReader(o: MoodleReaderOptions): SiteReader {
               details: n.smallmessage ?? null,
               done: true,
               task: false,
+              baseline: firstRead,
               note: n.smallmessage?.slice(0, 200) ?? null,
             });
           }
@@ -384,6 +390,12 @@ export function moodleReader(o: MoodleReaderOptions): SiteReader {
         if ((!heavy || now.getTime() - heavy.at > HEAVY_EVERY_MS) && !(await (o.lowBattery?.() ?? Promise.resolve(false)))) {
           let done = 0;
           for (const c of courses) {
+            // Courses already read this round are skipped, so a cut-short pass resumes where it stopped.
+            const prevRead = get(`read:course:${c.id}`) as { at: number } | null;
+            if (prevRead && now.getTime() - prevRead.at < HEAVY_EVERY_MS) {
+              done++;
+              continue;
+            }
             if (client.budgetLeft <= 1) break;
             const sections = await tryCall<Array<{ name: string; modules: Array<{ id: number; name: string; modname: string; url?: string; visible?: number; uservisible?: boolean }> }>>(
               "core_course_get_contents",
@@ -391,6 +403,8 @@ export function moodleReader(o: MoodleReaderOptions): SiteReader {
             );
             if (!sections) break;
             done++;
+            const firstRead = !prevRead;
+            put(`read:course:${c.id}`, { at: now.getTime() });
             for (const s of sections) {
               for (const m of s.modules ?? []) {
                 if (!["resource", "url", "page", "book", "folder", "lti", "kalvidres"].includes(m.modname)) continue;
@@ -405,6 +419,7 @@ export function moodleReader(o: MoodleReaderOptions): SiteReader {
                   details: s.name ? `Section: ${s.name}` : null,
                   done: true,
                   task: false,
+                  baseline: firstRead,
                   note: s.name ? `Added under "${s.name}".` : null,
                 });
               }

@@ -19,6 +19,8 @@ export interface FoundItem {
   done: boolean;
   /** Announcements, feedback and new resources only raise an alert; they are not tasks. */
   task: boolean;
+  /** Seen for the first time only because this part of the site was never read before: no alert. */
+  baseline?: boolean;
   /** Short line for the alert when this is new or changed. */
   note?: string | null;
 }
