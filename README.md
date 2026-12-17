@@ -62,6 +62,40 @@ Endpoints (all need `Authorization: Bearer $HUB_TOKEN` except `/health`):
 | POST | `/capture/pause` `{minutes}` or `{until:"tomorrow"}` / `/capture/resume` / GET `/capture/state` | Pause everything |
 | DELETE | `/activity?date=` or `/activity?minutes=15` | Forget a day, or the last N minutes |
 
+## iPhone (Home Screen web app)
+
+The phone uses the same web app as the Mac window, served by the hub at `/app/` and reached
+privately over [Tailscale](https://tailscale.com). No App Store or Xcode needed.
+
+1. On the Mac: install Tailscale (`brew install --cask tailscale-app`), sign in, then run
+   `scripts/setup-phone.sh`. It turns on `tailscale serve` (HTTPS on your tailnet only), adds
+   `PUBLIC_URL` and Web Push keys to `hub/.env`, restarts the hub and opens the pairing page.
+2. On the iPhone: install Tailscale and sign in with the same account. Open the printed
+   `https://<mac>.<tailnet>.ts.net/app/` in Safari, Share > Add to Home Screen, open it from the
+   Home Screen and type the code from <http://127.0.0.1:8787/pair>.
+3. In the app's Setup tab: turn on notifications, and location if you want it.
+
+What it does: quick notes and "remind me ..." (keyboard dictation, or the Quick capture shortcut on
+the Action button), Lock Screen notifications for reminders, travel, security, money, deadlines and
+due-today (`PUSH_KINDS`, `PUSH_DETAIL=title|generic` to hide text), location while open, saved
+places, pause. Anything done offline waits in the phone and syncs when the Mac is reachable.
+
+Limits: the Mac must be awake for notifications to go out (reminders missed while it slept arrive
+as "Missed"); web apps can't track location in the background, so arrive/leave comes from Shortcuts
+automations posting to `/phone/events`.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/pair` | Pairing code (this Mac only) |
+| POST | `/pair/claim` | Phone swaps the code for its own token |
+| GET/DELETE | `/devices`, `/devices/:id` | Paired phones; unpair one (Mac token only) |
+| POST/GET | `/captures` | Note or "remind me" (`client_id` makes retries safe) |
+| GET | `/reminders` · POST `/reminders/:id/done|undone|snooze` | Reminders |
+| GET | `/push/key` · POST `/push/subscribe|unsubscribe|test` | Lock Screen notifications |
+
+A paired phone can only use the routes in `hub/src/phone/scope.ts` (its day, ticks, capture,
+pause), never raw screen text, speech, the timeline or browser history.
+
 ## Connect Google (once)
 
 1. In Google Cloud: create a project, enable the Gmail, Google Calendar and Google Drive APIs,

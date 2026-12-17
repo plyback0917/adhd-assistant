@@ -95,4 +95,17 @@ export const config = {
   bootstrapModelPerHour: num(process.env.BOOTSTRAP_LLM_PER_HOUR, 12),
   bootstrapEnabled: process.env.BOOTSTRAP !== "0",
   alertNotify: (process.env.ALERT_NOTIFY ?? "osascript") as "osascript" | "none",
+  // iPhone app. PUBLIC_URL is the Tailscale address the phone opens (set by scripts/setup-phone.sh).
+  publicUrl: process.env.PUBLIC_URL ?? "",
+  // Web Push keys for Lock Screen notifications (scripts/setup-phone.sh generates them).
+  vapidPublicKey: process.env.VAPID_PUBLIC_KEY ?? "",
+  vapidPrivateKey: process.env.VAPID_PRIVATE_KEY ?? "",
+  // Apple needs a real https: or mailto: address here; the Tailscale URL works.
+  vapidSubject: process.env.VAPID_SUBJECT ?? process.env.PUBLIC_URL ?? "",
+  // Alert kinds sent to the phone; unset for the defaults (not nudges or guesses, which are about the Mac).
+  pushKinds: list(process.env.PUSH_KINDS, []),
+  // full: show the text on the Lock Screen; title: title only; generic: "Something needs you".
+  pushDetail: (process.env.PUSH_DETAIL ?? "full") as "full" | "title" | "generic",
+  // If set, phone requests that come through Tailscale must be from this Tailscale login.
+  tailscaleLogin: process.env.TAILSCALE_LOGIN ?? "",
 };
