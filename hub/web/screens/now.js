@@ -455,6 +455,19 @@ export function onAction(action, el, ctx) {
 }
 
 /** Ticks a step at once (the screen moves to the next one) with Undo, and tells the hub. */
+/** Ticks step n in a step list on screen and moves to the next one. */
+export function markStepDone(b, n) {
+  const s = b?.steps?.[n - 1];
+  if (!s || s.done_at) return;
+  s.done_at = new Date().toISOString();
+  b.steps_done++;
+  const i = b.steps.findIndex((x) => !x.done_at);
+  b.all_done = i < 0;
+  b.step = i < 0 ? null : b.steps[i];
+  b.step_index = i < 0 ? b.steps.length : i + 1;
+  b.slot = null;
+}
+
 export function stepDone(ctx, id, n) {
   const { store, api } = ctx;
   const b = store.today?.focus?.id === id ? store.today.focus.breakdown : null;
@@ -467,17 +480,14 @@ export function stepDone(ctx, id, n) {
       const s = b.steps[n - 1];
       if (!s || s.done_at) return;
       store.today.done_today = [...(store.today.done_today ?? []), { at: new Date().toISOString(), kind: "step", task_id: id, title: s.text, local: true }];
-      s.done_at = new Date().toISOString();
-      b.steps_done++;
-      const i = b.steps.findIndex((x) => !x.done_at);
-      b.all_done = i < 0;
-      b.step = i < 0 ? null : b.steps[i];
-      b.step_index = i < 0 ? b.steps.length : i + 1;
-      b.slot = null;
+      // Kept over polls until the hub has it, so the screen never jumps back to the old step.
+      store.hidden.steps.set(`${id}:${n}`, Date.now());
+      markStepDone(b, n);
     },
     send: () => ctx.queue("POST", `/tasks/${id}/steps/${n}/done`, { rev }),
     revert: {
       local: () => {
+        store.hidden.steps.delete(`${id}:${n}`);
         if (store.today?.focus?.id === id) store.today.focus.breakdown = before;
         store.today.done_today = (store.today.done_today ?? []).slice(0, -1);
       },
