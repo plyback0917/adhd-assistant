@@ -27,6 +27,10 @@ export function isPastAppointment(task: Pick<Task, "title" | "due_at">, now: Dat
 const RULES: Array<[TaskType, (s: string, url: string) => boolean]> = [
   ["exam_revision", (s) => /\b(exam|exams|midterm|mid-term|final exam|finals|revision|revise|in-class test)\b/.test(s)],
   ["quiz", (s, u) => /\b(quiz|quizzes|mcq|multiple choice|online test)\b/.test(s) || u.includes("/mod/quiz/")],
+  [
+    "lab_report",
+    (s) => /\b(lab(oratory)? report|design and construction|lab activity|experiment|practical report|circuit|prototype)\b/.test(s),
+  ],
   ["presentation", (s) => /\b(presentation|present|slides|poster|pitch|viva|demo)\b/.test(s)],
   ["reading", (s) => /\b(read|reading|chapter|paper|article|pre-reading)\b/.test(s) && !/\b(write|essay|report)\b/.test(s)],
   [
@@ -47,19 +51,38 @@ const RULES: Array<[TaskType, (s: string, url: string) => boolean]> = [
   ],
 ];
 
+/**
+ * Strips what QMplus and screen capture put in front of the real name:
+ * "Submit: CWK: Design and ..." -> "Design and ...", "EMS512U 2026/27: CWK: X - Due 23:59 ..." -> "X".
+ */
+export function cleanTitle(title: string): string {
+  let t = title.trim();
+  t = t.replace(/\s+-\s+Due\b.*$/i, "");
+  for (let i = 0; i < 4; i++) {
+    const before = t;
+    t = t
+      .replace(/^(submit|submission|hand in|turn in|upload)\s*:\s*/i, "")
+      .replace(/^[A-Z]{2,4}\d{3,4}[A-Z]?(\s+\d{4}\/\d{2})?\s*:\s*/, "")
+      .replace(/^(cwk|coursework|cw\d*|seq\s*\d+)\s*[:\-–]\s*/i, "");
+    if (t === before) break;
+  }
+  return t.trim() || title;
+}
+
 /** Words that only say "something to hand in": the brief decides what kind of work it is. */
 const WEAK_ASSIGNMENT = /\b(coursework|assignment|homework|cw\d*)\b/;
 
 /** Rules only: the title decides first (it is the clearest signal), then title + brief + link. */
 export function classify(task: Pick<Task, "title" | "url" | "notes"> & { details?: string | null }): TaskType {
   const url = (task.url ?? "").toLowerCase();
-  const title = task.title.toLowerCase();
+  const raw = task.title.toLowerCase();
+  const title = cleanTitle(task.title).toLowerCase();
   if (isAppointment(task)) return "appointment";
   for (const [type, test] of RULES) if (test(title, url)) return type;
   const all = `${title} ${briefOf(task).slice(0, 400).toLowerCase()}`;
   for (const [type, test] of RULES) if (test(all, url)) return type;
   // "Submit mySkills Task 3": the work mostly exists already; what's left is finishing and handing in.
-  if (/^(submit|hand in|turn in|upload|finish|finalise|finalize)\b/.test(title)) return "submission";
+  if (/^(submit|hand in|turn in|upload|finish|finalise|finalize)\b/.test(raw)) return "submission";
   if (WEAK_ASSIGNMENT.test(all) || url.includes("/mod/assign/")) return "problem_set";
   return "generic";
 }
@@ -120,10 +143,13 @@ export function extractFacts(task: Pick<Task, "title" | "url" | "notes" | "sourc
   return { course, word_count, pages, questions, duration_min, format, submit_via, reference_style, weight_pct, group, links };
 }
 
-/** The title without its course code prefix, at most 60 characters. */
+/** The real assignment name: no QMplus prefixes, course code, weight or group list; at most 80 characters. */
 export function shortTitle(title: string, course: string | null): string {
-  let t = title;
+  let t = cleanTitle(title);
   if (course && t.startsWith(course)) t = t.slice(course.length).replace(/^\s*[:\-–]\s*/, "");
-  t = t.trim() || title;
-  return t.length > 60 ? `${t.slice(0, 57).trimEnd()}...` : t;
+  // Weights and group lists are shown elsewhere; in a step they only make it harder to read.
+  t = t.replace(/\s*\((\d{1,3}\s*%|groups?[^)]*)\)/gi, "").trim() || title;
+  if (t.length <= 80) return t;
+  const cut = t.slice(0, 80);
+  return cut.slice(0, cut.lastIndexOf(" ") > 40 ? cut.lastIndexOf(" ") : 80).trim();
 }

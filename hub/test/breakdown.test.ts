@@ -116,7 +116,7 @@ describe("facts from the brief", () => {
 });
 
 describe("templates", () => {
-  const types = ["essay", "problem_set", "quiz", "reading", "exam_revision", "presentation", "admin", "appointment", "submission", "generic"] as const;
+  const types = ["essay", "problem_set", "quiz", "reading", "exam_revision", "presentation", "admin", "appointment", "submission", "lab_report", "generic"] as const;
   it.each(types)("%s: tiny starter, small steps, done criteria", (type) => {
     const f = m.classify.extractFacts(task({ title: "T" }));
     const t = m.tpl.buildTemplate(type, task({ title: "T" }), f);
@@ -129,6 +129,21 @@ describe("templates", () => {
     }
     expect(new Set(t.steps.map((s) => s.id)).size).toBe(t.steps.length);
     expect(t.done_criteria.length).toBeGreaterThan(0);
+    // Every step reads on its own: no pointing back at another step.
+    for (const s of t.steps) expect(s.text).not.toMatch(/\b(that gap|the marked ones|the same way|fill it in|do it)\b/i);
+  });
+  it("reads the real assignment name behind QMplus prefixes", () => {
+    const screen = task({ title: "Submit: CWK: Design and Construction of a Servo Drive Circuit for a Robotic Arm (40%)" });
+    expect(m.classify.cleanTitle(screen.title)).toBe("Design and Construction of a Servo Drive Circuit for a Robotic Arm (40%)");
+    expect(m.classify.classify(screen)).toBe("lab_report");
+    const moodle = task({ title: "EMS512U 2026/27: CWK: Design and Construction of a Servo Drive Circuit for a Robotic Arm (40%) - Due 23:59 GMT 18/12/2026 (Groups E, F, G, H)", source: "moodle", details: "This is the submission point for the group report on the EMS512 lab activity." });
+    expect(m.classify.cleanTitle(moodle.title)).toBe("Design and Construction of a Servo Drive Circuit for a Robotic Arm (40%)");
+    const f = m.classify.extractFacts(moodle);
+    expect(f.course).toBe("EMS512U");
+    expect(f.group).toBe(true);
+    const b = m.tpl.buildTemplate("lab_report", moodle, f);
+    expect(b.steps[0].text).toBe("Open the Design and Construction of a Servo Drive Circuit for a Robotic Arm brief and highlight what the report must contain and how it is marked");
+    expect(b.steps.some((s) => s.key === "lab.group")).toBe(true);
   });
   it("scales essay drafting to the word count", () => {
     const f = (w: number) => ({ ...m.classify.extractFacts(task({ title: "Essay" })), word_count: w });
@@ -140,9 +155,9 @@ describe("templates", () => {
   it("drops the leading verb from a submission starter", () => {
     const t = task({ title: "Submit: SEQ 002 Coursework (47%)" });
     const b = m.tpl.buildTemplate("submission", t, m.classify.extractFacts(t));
-    expect(b.steps[0].text).toBe("Open your draft for SEQ 002 Coursework (47%) and scroll to the end");
+    expect(b.steps[0].text).toBe("Open your latest version of SEQ 002 Coursework and scroll to the end");
     const u = task({ title: "Uploading guide" });
-    expect(m.tpl.buildTemplate("submission", u, m.classify.extractFacts(u)).steps[0].text).toBe("Open your draft for Uploading guide and scroll to the end");
+    expect(m.tpl.buildTemplate("submission", u, m.classify.extractFacts(u)).steps[0].text).toBe("Open your latest version of Uploading guide and scroll to the end");
   });
   it("turns brief facts into done-criteria", () => {
     const t = task({ title: "ECS401: Coursework 1", details: BRIEF, source: "moodle" });
@@ -373,7 +388,7 @@ describe("routes", () => {
     const n = v2.steps.findIndex((s: { key: string }) => s.key === "essay.sources") + 1;
     const v3 = (await app.inject({ method: "POST", url: `/tasks/${id}/steps/${n}/split`, headers: auth, payload: {} })).json();
     expect(v3.steps_total).toBe(v2.steps_total + 2);
-    expect(v3.steps[n - 1].text).toBe("Open the reading list and pick one source");
+    expect(v3.steps[n - 1].text).toBe("Open the module reading list and pick one source that fits the question");
     const v4 = (await app.inject({ method: "POST", url: `/tasks/${id}/breakdown/undo`, headers: auth })).json();
     expect(v4.steps_total).toBe(v2.steps_total);
 

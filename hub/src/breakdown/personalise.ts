@@ -20,7 +20,9 @@ export type Personalised = z.infer<typeof Personalised>;
 export const BREAKDOWN_SYSTEM = `You make study steps concrete for a university student with ADHD.
 You get a task, its brief and numbered steps. Rewrite each step so it names the real document,
 section, question, tool or person from the brief. Keep the same step numbers and order.
-Each step: starts with a verb, one action, under 20 words, 5 to 25 minutes.
+Each step: starts with a verb, one action, under 25 words, 5 to 25 minutes, in plain words.
+Each step must make sense read on its own after a break: name the document, section or file,
+never "it", "that", "this gap" or "the marked ones". Say what he ends up with.
 Step 1 stays a 2-minute action that needs no decision.
 done_when: something you can see, under 12 words.
 materials: files, links, books or tools the brief names. done_criteria: word count, format,
@@ -52,7 +54,7 @@ export function buildPersonalisePrompt(
   ].join("\n");
 }
 
-const VAGUE = /break (it|this) (down|into)|make a plan|get started|work on\b/i;
+const VAGUE = /break (it|this) (down|into)|make a plan|get started|work on\b|^(fix|do|finish|check) (that|it|them|this)\b|\bthe marked\b|\bthat gap\b/i;
 const digits = (s: string) => s.match(/\d+(?:[.,]\d+)*/g) ?? [];
 const normNum = (d: string) => d.replace(/,/g, "");
 
@@ -76,7 +78,7 @@ export function mergePersonalised(b: Breakdown, out: Personalised, title: string
     const text = clean(o.text);
     const done = clean(o.done_when);
     let changed = false;
-    if (text.length >= 8 && text.length <= (s.starter ? 90 : 140) && !VAGUE.test(text) && numbersGrounded(text, source)) {
+    if (text.length >= 8 && text.length <= (s.starter ? 110 : 160) && !VAGUE.test(text) && numbersGrounded(text, source)) {
       s.text = text;
       changed = true;
     }

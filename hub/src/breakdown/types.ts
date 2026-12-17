@@ -5,7 +5,7 @@
  * a buffered total and a start-by day), working memory (one visible next step, resume points),
  * vague tasks (done-criteria and materials pulled from the brief) and energy (high/low focus steps).
  */
-export type TaskType = "essay" | "problem_set" | "quiz" | "reading" | "exam_revision" | "presentation" | "admin" | "appointment" | "submission" | "generic";
+export type TaskType = "essay" | "lab_report" | "problem_set" | "quiz" | "reading" | "exam_revision" | "presentation" | "admin" | "appointment" | "submission" | "generic";
 export type Energy = "high" | "low";
 
 export interface Step {
