@@ -376,3 +376,17 @@ export function detectSubmission(text: string | null | undefined): string | null
   }
   return null;
 }
+
+/**
+ * The file named in a hand-in receipt ("submitted the file Level 5 - Task 3 - Jo Bloggs.docx"),
+ * as a lower-case stem without the student's name, or null.
+ */
+export function submittedFileStem(text: string | null | undefined): string | null {
+  if (!text) return null;
+  const m =
+    /submitted (?:the )?file\s+(.{4,120}?)\.(?:docx?|pdf|pptx?|xlsx?|zip|ipynb|py|m|txt)\b/i.exec(text) ??
+    /File submissions\s+(.{4,120}?)\.(?:docx?|pdf|pptx?|xlsx?|zip|ipynb|py|m|txt)\b/i.exec(text);
+  if (!m) return null;
+  const stem = normaliseTitle(m[1].replace(/\s+-\s+[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+\s*$/, ""));
+  return stem.replace(/[^a-z0-9]+/g, " ").trim().length >= 6 ? stem.replace(/[^a-z0-9]+/g, " ").trim() : null;
+}
