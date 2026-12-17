@@ -90,5 +90,13 @@ export const config = {
   memoryDeadlineHours: num(process.env.MEMORY_DEADLINE_HOURS, 12),
   // Token for other AI apps (the MCP server): can reach /memory and /commitments only.
   memoryToken: process.env.MEMORY_TOKEN ?? "",
+  // Task breakdown: small steps for every open task. The local model only personalises a step list
+  // from the brief, in the background, when the Mac is idle (or the task is due soon or was asked for).
+  breakdownModel: process.env.BREAKDOWN_MODEL !== "0",
+  breakdownMaxPerHour: num(process.env.BREAKDOWN_MAX_PER_HOUR, 6),
+  breakdownDailyMinutes: num(process.env.BREAKDOWN_DAILY_MINUTES, 90),
+  breakdownDayStart: num(process.env.BREAKDOWN_DAY_START, 9),
+  breakdownDayEnd: num(process.env.BREAKDOWN_DAY_END, 21),
+  breakdownHighFocus: (process.env.BREAKDOWN_HIGH_FOCUS ?? "10-13").split("-").map(Number) as [number, number],
   alertNotify: (process.env.ALERT_NOTIFY ?? "osascript") as "osascript" | "none",
 };

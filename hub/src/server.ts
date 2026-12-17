@@ -13,6 +13,8 @@ import { calendarConnector } from "./connectors/google/calendar.js";
 import { driveConnector } from "./connectors/google/drive.js";
 import { Alerts, type Notifier, noNotifier, osascriptNotifier } from "./sync/alerts.js";
 import { Scheduler } from "./sync/scheduler.js";
+import { BreakdownEngine, setActiveEngine } from "./breakdown/index.js";
+import { registerBreakdownRoutes } from "./breakdown/routes.js";
 import { drainMailTriage } from "./sync/triage-worker.js";
 import { registerActivityRoutes } from "./activity/routes.js";
 import { checkDailySummary, checkNudges, daySummary } from "./activity/nudges.js";
@@ -219,6 +221,24 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
   });
 
   const plans = new PlanStore(store.db);
+  const breakdowns = new BreakdownEngine({
+    store,
+    llm,
+    now,
+    tz: () => config.timezone,
+    log: (msg, err) => app.log.warn({ err }, msg),
+    cfg: {
+      model: config.breakdownModel,
+      maxPerHour: config.breakdownMaxPerHour,
+      minBattery: config.memoryMinBattery,
+      nightlyHour: config.memoryNightlyHour,
+      dayStart: config.breakdownDayStart,
+      dayEnd: config.breakdownDayEnd,
+      dailyMinutes: config.breakdownDailyMinutes,
+      highFocus: config.breakdownHighFocus,
+    },
+  });
+  setActiveEngine(breakdowns);
   /** Writes today's plan with the model and stores it, so the app can show it instantly later. */
   const writePlan = async (): Promise<string> => {
     const since = new Date(Date.now() - 24 * 3600_000).toISOString();
@@ -260,7 +280,7 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
       activityLabel: useYesterday ? "Activity yesterday" : "Activity today",
       now: nowDate.toISOString(),
       timezone: tz,
-      tasks: store.openTasks().map((t) => ({ ...t, resume: store.latestResumePoint(t.id) })),
+      tasks: store.openTasks().map((t) => ({ ...t, resume: store.latestResumePoint(t.id), next_step: breakdowns.nextStepLine(t) })),
       recentActivity: recent,
       schedule,
       attention,
@@ -370,10 +390,12 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
   registerUiRoutes(app, {
     store,
     plans,
+    breakdowns,
     now,
     refreshPlan: (force) => void refreshPlan(force).catch(() => {}),
     planRunning: () => planInFlight,
   });
+  registerBreakdownRoutes(app, { engine: breakdowns });
   registerWebApp(app);
   registerMemoryRoutes(app, { store, llm, embedder, worker: memory, now, tz: () => config.timezone });
 
@@ -401,6 +423,8 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
       // Background and single-flight: never holds up the minute check.
       void memory.tick().catch((err) => app.log.error({ err }, "memory tick failed"));
     }
+    // Step lists for new or changed tasks (rules, instant), then at most one background model call.
+    void breakdowns.tick().catch((err) => app.log.error({ err }, "breakdown tick failed"));
     await updateGuess(store, llm, alerts, t, tz, {
       everyMinutes: config.guessEveryMinutes,
       askBelow: config.guessAskBelow,
@@ -408,7 +432,7 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
     });
   };
 
-  return { app, store, llm, scheduler, alerts, googleAuth, checkGoogleAuth, minuteCheck, memory };
+  return { app, store, llm, scheduler, alerts, googleAuth, checkGoogleAuth, minuteCheck, memory, breakdowns };
 }
 
 function escapeHtml(s: string) {
