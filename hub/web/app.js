@@ -1,4 +1,7 @@
-import { esc, setTimeZone } from "./util.js";
+import { esc, hm, setTimeZone } from "./util.js";
+import * as prefs from "./prefs.js";
+import * as work from "./screens/work.js";
+import * as settings from "./screens/settings.js";
 import * as now from "./screens/now.js";
 import * as day from "./screens/day.js";
 import * as privacy from "./screens/privacy.js";
@@ -91,6 +94,11 @@ export function refresh() {
       const skip = notNow.ids();
       const today = await api(`/today${skip.length ? `?skip=${skip.join(",")}` : ""}`);
       setTimeZone(today.timezone);
+      // Ticks made here that the hub hasn't recorded yet (still in the outbox) stay on screen for a minute.
+      const local = (store.today?.done_today ?? []).filter(
+        (d) => d.local && Date.now() - Date.parse(d.at) < 60_000 && !(today.done_today ?? []).some((x) => x.title === d.title && x.task_id === d.task_id),
+      );
+      if (local.length) today.done_today = [...(today.done_today ?? []), ...local];
       store.today = today;
       store.error = null;
       // The first-launch sweep (another part of the hub) may not exist yet; ignore it if so.
@@ -214,20 +222,32 @@ export function reportError(err) {
 
 // ---------- screens and tabs ----------
 
+prefs.apply();
+
+/**
+ * Three or four tabs, no more: Now, Day, Capture (iPhone) and More. Everything else sits under
+ * More. `primary` marks the ones in the tab bar; "work" has no tab, it opens from Now.
+ */
 const tabs = [
-  { id: "now", label: "Now", screen: now },
-  { id: "day", label: "Day", screen: day },
+  { id: "now", label: "Now", screen: now, primary: true },
+  { id: "day", label: "Day", screen: day, primary: true },
   { id: "memory", label: "Memory", screen: memory },
   { id: "connections", label: "Connections", mount: (el, c) => connections.mount(el, c) },
   { id: "privacy", label: "Privacy", screen: privacy },
+  { id: "display", label: "Display", screen: settings },
+  { id: "work", label: "Work with me", screen: work, hidden: true },
 ];
 
 /**
  * Other parts of the app (the iPhone pieces) add tabs here: { id, label, mount(el, ctx) }.
- * They are placed before Privacy.
+ * Capture joins the tab bar after Day; the rest go under More, before Privacy.
  */
 export function addTabs(extra) {
-  for (const t of extra) if (!tabs.some((x) => x.id === t.id)) tabs.splice(tabs.length - 1, 0, t);
+  for (const t of extra) {
+    if (tabs.some((x) => x.id === t.id)) continue;
+    if (t.id === "capture") tabs.splice(2, 0, { ...t, primary: true });
+    else tabs.splice(tabs.findIndex((x) => x.id === "privacy"), 0, t);
+  }
   drawTabs();
 }
 
@@ -236,16 +256,49 @@ const ctx = { api, store, refresh, act, later, reportError, notNow, go: (id) => 
 let current = localStorage.getItem("app.tab") || "now";
 let unmount = null;
 
+let moreOpen = false;
+
 function drawTabs() {
-  const html = tabs
-    .map((t) => `<button type="button" data-tab="${esc(t.id)}" ${t.id === current ? 'aria-current="page"' : ""}>${esc(t.label)}</button>`)
+  const cur = current === "work" ? "now" : current;
+  const tab = (t) => `<button type="button" data-tab="${esc(t.id)}" ${t.id === cur ? 'aria-current="page"' : ""}>${esc(t.label)}</button>`;
+  const inMore = tabs.some((t) => !t.primary && !t.hidden && t.id === cur);
+  const moreBtn = `<button type="button" data-action="more" aria-haspopup="menu" aria-expanded="${moreOpen}" ${inMore ? 'aria-current="page"' : ""}>${
+    inMore ? esc(tabs.find((t) => t.id === cur).label) : "More"
+  }</button>`;
+  const primary = tabs.filter((t) => t.primary).map(tab).join("");
+  document.getElementById("tabs").innerHTML = `${primary}<span class="more-wrap">${moreBtn}${moreOpen && !isPhone() ? moreMenu("more-menu") : ""}</span>`;
+  document.getElementById("bottom-tabs").innerHTML = `${primary}${moreBtn}`;
+  let sheet = document.getElementById("more-sheet");
+  if (moreOpen && isPhone()) {
+    if (!sheet) {
+      sheet = document.createElement("div");
+      sheet.id = "more-sheet";
+      document.body.append(sheet);
+    }
+    sheet.innerHTML = `<div class="sheet-backdrop" data-action="more-close"></div>${moreMenu("sheet")}`;
+    sheet.querySelector("[role=menu] button")?.focus();
+  } else sheet?.remove();
+  if (moreOpen && !isPhone()) document.querySelector(".more-menu button")?.focus();
+}
+
+const isPhone = () => window.matchMedia("(max-width: 860px)").matches;
+
+function moreMenu(cls) {
+  const items = tabs
+    .filter((t) => !t.primary && !t.hidden)
+    .map((t) => `<button type="button" role="menuitem" data-tab="${esc(t.id)}" ${t.id === current ? 'aria-current="page"' : ""}>${esc(t.label)}</button>`)
     .join("");
-  document.getElementById("tabs").innerHTML = html;
-  document.getElementById("bottom-tabs").innerHTML = html;
+  return `<div class="${cls}" role="menu" aria-label="More screens">${cls === "sheet" ? '<div class="grab" aria-hidden="true"></div>' : ""}${items}</div>`;
+}
+
+function setMore(open) {
+  moreOpen = open;
+  drawTabs();
 }
 
 function go(id) {
   if (!tabs.some((t) => t.id === id)) id = "now";
+  moreOpen = false;
   current = id;
   localStorage.setItem("app.tab", id);
   unmount?.();
@@ -287,16 +340,27 @@ function connectionHelp(err) {
     <div><button class="btn primary" type="button" data-action="retry">Try again</button></div></div>`;
 }
 
+// The "watching" mark: a teal ring with a filled centre; paused, a dashed empty ring. Never a red dot.
+const WATCHING = `<svg class="watchmark" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="7" cy="7" r="2.5" fill="currentColor"/></svg>`;
+const PAUSED = `<svg class="watchmark" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-dasharray="2.6 2.2"/></svg>`;
+
 function drawRec() {
   const rec = document.getElementById("rec");
   const cap = store.today?.capture;
+  const clock = document.getElementById("topclock");
+  if (store.today) {
+    const d = new Date(store.today.now);
+    const date = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: store.today.timezone }).format(d);
+    clock.innerHTML = `<b>${hm(store.today.now)}</b><span>${esc(date)}</span>`;
+  }
   if (!cap) {
     rec.innerHTML = "";
     return;
   }
+  rec.classList.toggle("paused", !cap.recording);
   rec.innerHTML = cap.recording
-    ? `<span class="dot" aria-hidden="true"></span><span class="hide-phone">Watching, kept on this Mac</span><button class="btn outline small" type="button" data-action="pause-menu" style="flex:none">Pause</button>`
-    : `<span class="dot off" aria-hidden="true"></span><span>Paused${cap.paused_until ? ` until ${new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: store.today.timezone }).format(new Date(cap.paused_until))}` : ""}</span><button class="btn outline small" type="button" data-action="resume" style="flex:none">Resume</button>`;
+    ? `${WATCHING}<span class="hide-phone">Watching</span><span class="sr-only show-phone">Watching</span><button class="btn outline small" type="button" data-action="pause-menu" style="flex:none">Pause</button>`
+    : `${PAUSED}<span>Paused${cap.paused_until ? ` until ${new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: store.today.timezone }).format(new Date(cap.paused_until))}` : ""}</span><button class="btn outline small" type="button" data-action="resume" style="flex:none">Resume</button>`;
 }
 store.subscribe(drawRec);
 
@@ -304,8 +368,14 @@ document.addEventListener("click", (e) => {
   const tab = e.target.closest("[data-tab]");
   if (tab) return go(tab.dataset.tab);
   const a = e.target.closest("[data-action]");
-  if (!a) return;
+  if (!a) {
+    if (moreOpen && !e.target.closest(".more-wrap, #more-sheet")) setMore(false);
+    return;
+  }
   const action = a.dataset.action;
+  if (action === "more") return setMore(!moreOpen);
+  if (action === "more-close") return setMore(false);
+  if (moreOpen) setMore(false);
   if (action === "retry") return refresh();
   if (action === "pause-menu" || action === "resume") return privacy.capture(action, a, ctx);
   for (const t of tabs) if (t.screen?.onAction?.(action, a, ctx)) return;
@@ -313,8 +383,13 @@ document.addEventListener("click", (e) => {
 
 document.addEventListener("keydown", (e) => {
   const typing = e.target.closest?.("input, textarea, select, [contenteditable]");
+  if (e.key === "Escape" && moreOpen) {
+    setMore(false);
+    document.querySelector('[data-action="more"]')?.focus();
+    return;
+  }
   if ((e.metaKey || e.ctrlKey) && /^[1-9]$/.test(e.key)) {
-    const t = tabs[Number(e.key) - 1];
+    const t = tabs.filter((x) => !x.hidden)[Number(e.key) - 1];
     if (t) {
       e.preventDefault();
       go(t.id);
@@ -327,7 +402,9 @@ document.addEventListener("keydown", (e) => {
   }
   if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key.toLowerCase() === "r") return void refresh();
-  tabs.find((t) => t.id === current)?.screen?.onKey?.(e, ctx);
+  const scr = tabs.find((t) => t.id === current)?.screen;
+  // While a session runs, Now shows the Work with me view, so its keys apply.
+  (current === "now" && store.today?.session ? work : scr)?.onKey?.(e, ctx);
 });
 
 // ---------- start ----------

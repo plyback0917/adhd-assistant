@@ -4,12 +4,22 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#FAF9F6" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#1C1C1E" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#1B1C1F" media="(prefers-color-scheme: dark)">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <title>Assistant</title>
 <link rel="manifest" href="/app/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/app/icons/apple-touch-icon.png">
+<link rel="preload" href="./fonts/atkinson-next-latin.woff2" as="font" type="font/woff2" crossorigin>
+<script>
+  // Display settings before the first paint (see prefs.js), so dark mode never flashes light.
+  try {
+    var p = JSON.parse(localStorage.getItem("app.prefs") || "{}"), r = document.documentElement;
+    if (p.theme && p.theme !== "auto") r.setAttribute("data-theme", p.theme);
+    if (p.text) r.setAttribute("data-text", p.text);
+    if (p.motion && p.motion !== "auto") r.setAttribute("data-motion", p.motion);
+  } catch (e) {}
+</script>
 <link rel="stylesheet" href="./styles.css">
 <link rel="stylesheet" href="./phone/phone.css">
 </head>
@@ -19,6 +29,8 @@
     <div class="brand">Assistant</div>
     <nav class="tabs" id="tabs" aria-label="Screens"></nav>
     <div class="spacer"></div>
+    <div class="topclock" id="topclock" aria-hidden="true"></div>
+    <div class="vrule" aria-hidden="true"></div>
     <div class="rec" id="rec" aria-live="polite"></div>
   </header>
   <main id="screen" tabindex="-1"></main>
