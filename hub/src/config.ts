@@ -75,5 +75,20 @@ export const config = {
   guessAskBelow: num(process.env.GUESS_ASK_BELOW, 0.6),
   // Speech: only Scott's own voice is kept unless this is set to 1.
   speechKeepOthers: process.env.SPEECH_KEEP_OTHERS === "1",
+  // Life memory: long-term, searchable memory distilled from capture before raw data is deleted.
+  memoryEnabled: process.env.MEMORY_ENABLED !== "0",
+  // 0 keeps memories forever (pinned ones are always kept).
+  memoryRetentionDays: num(process.env.MEMORY_RETENTION_DAYS, 0),
+  // Small local embedding model for meaning-based search; empty means keyword search only.
+  memoryEmbedModel: process.env.MEMORY_EMBED_MODEL ?? "nomic-embed-text",
+  memoryEmbedDims: num(process.env.MEMORY_EMBED_DIMS, 256),
+  memoryChunkMinutes: num(process.env.MEMORY_CHUNK_MINUTES, 15),
+  memoryMaxPerRun: num(process.env.MEMORY_DISTILL_MAX_PER_RUN, 6),
+  memoryMaxPerDay: num(process.env.MEMORY_DISTILL_MAX_PER_DAY, 60),
+  memoryMinBattery: num(process.env.MEMORY_MIN_BATTERY, 50),
+  memoryNightlyHour: num(process.env.MEMORY_NIGHTLY_HOUR, 3),
+  memoryDeadlineHours: num(process.env.MEMORY_DEADLINE_HOURS, 12),
+  // Token for other AI apps (the MCP server): can reach /memory and /commitments only.
+  memoryToken: process.env.MEMORY_TOKEN ?? "",
   alertNotify: (process.env.ALERT_NOTIFY ?? "osascript") as "osascript" | "none",
 };

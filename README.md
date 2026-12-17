@@ -160,6 +160,51 @@ POST `<url>/phone/events`, header `Authorization: Bearer <PHONE_TOKEN>`, JSON bo
 `{"type":"arrive","value":"library"}` (or `leave`, `app_open` with the app name, `focus_on`, `charger_on`, `sleep`, `wake`).
 Add places once with `PUT /places {"label":"library","lat":51.5246,"lon":-0.0405}`.
 
+## Life memory
+
+A long-term, searchable memory of your life, built from what the hub already captures, all on
+this Mac. Raw screen text and speech are still deleted after 48 hours; before that happens they
+are distilled into memories that you keep.
+
+- **Memory bubbles (episodes).** Every 15 minutes the hub cuts the finished part of the timeline
+  into stretches of 5 to 60 minutes (split at breaks, place changes, calendar events and 60
+  minutes). Each one gets a rule-written title and summary at once. Later, when the Mac is idle
+  or charging (or at 3am, or when raw data is about to expire), the local model rewrites it:
+  a short summary, people, topics, things you said or decided, promises, and where you left off.
+  Names and promises the model can't point to in the captured words are thrown away.
+- **People, places, topics** link the memories (`GET /memory/entities`, a person page with
+  when you last met and what you owe them).
+- **Commitments.** "I'll / I need to" said out loud and requests in mail become commitments
+  linked to the same tasks (no duplicates). Undated promises older than two days get one
+  digest at 10:00; arriving somewhere reminds you of promises tied to that place or the people
+  you usually see there.
+- **Recall.** `POST /memory/recall {"q":"what did I say about the essay?"}` searches (keywords
+  with FTS5, plus meaning with a small local embedding model, `ollama pull nomic-embed-text`,
+  about 270 MB; it falls back to keywords if that's missing) and the local model answers in
+  a few sentences, citing memory ids. `GET /memory/search?q=` gives results only, no model.
+  Understands "today", "yesterday", "last week", weekday names, 오늘, 어제, 이번 주.
+- **Light.** One model call per memory, only while you are away from the Mac or charging,
+  at most 6 per run and 60 a day; urgent jobs (your plan, a recall question) always go first.
+- **Portable.** `GET /memory/export?format=md` (or JSON) and `GET /memory/context` (a compact
+  "about me" block to paste into any AI app).
+- **Other AI apps (MCP).** `scripts/start-mcp.sh` is an MCP server with tools `search_memory`,
+  `recall`, `get_day`, `list_commitments`, `get_profile`, `add_memory` (and `forget` only with
+  `MEMORY_MCP_ALLOW_FORGET=1`). It talks to the hub with `MEMORY_TOKEN`, which can reach
+  `/memory` and `/commitments` and nothing else. Claude Desktop (`claude_desktop_config.json`):
+
+  ```json
+  { "mcpServers": { "life-memory": { "command": "/Users/<you>/adhd-assistant/scripts/start-mcp.sh" } } }
+  ```
+
+  Claude Code: `claude mcp add life-memory -- ~/adhd-assistant/scripts/start-mcp.sh`.
+- **On the go.** An iPhone Shortcut "Remember this" (Action Button or Siri: Dictate Text, then
+  POST `<url>/memory/note` with `PHONE_TOKEN` and `{"text":"..."}`) saves a memory from anywhere.
+  The phone token can add notes but never read memory.
+- **Forgetting.** `DELETE /memory/episodes/E12` (add `?raw=1` to also wipe the capture behind
+  it), `DELETE /memory?date=`, `DELETE /memory?entity=<id>` (a person and every memory that
+  mentions them), `PATCH /memory/episodes/E12 {"pinned":true}` to keep one forever.
+  `DELETE /activity` also forgets the memories in that range.
+
 ## Privacy
 
 - Everything stays on this Mac: Screenpipe, the hub and the model all run locally. The hub listens on 127.0.0.1 only.
@@ -170,6 +215,9 @@ Add places once with `PUT /places {"label":"library","lat":51.5246,"lon":-0.0405
   (`RAW_RETENTION_HOURS`, `ACTIVITY_RETENTION_DAYS`). Deleted rows are overwritten on disk.
   Keep FileVault on (`fdesetup status`) so the database is encrypted at rest.
 - Screen text is filtered and grouped on the Mac before it is sent; screenshots never leave the Mac.
+- Memories are kept until you delete them (`MEMORY_RETENTION_DAYS` to expire them). They are
+  short summaries, but they can quote things you said (promises, decisions), so "speech is
+  deleted after 48 hours" applies to the raw transcript, not to what was learnt from it.
 - The hub only accepts requests carrying your token.
 - The assistant never sends messages, deletes anything or spends money on its own.
 
