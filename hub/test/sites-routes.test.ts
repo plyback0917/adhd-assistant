@@ -38,6 +38,22 @@ describe("QMplus connect routes", () => {
     expect(r.json()).toMatchObject({ connected: true });
     expect(token.read()?.token).toBe("abcdefabcdef1234567890");
     expect(JSON.stringify(token.read())).not.toContain("priv");
+    // Second route: a top-level page visit, then a plain form post from the QMplus page.
+    const start = await app.inject({ method: "GET", url: "/sites/moodle/start" });
+    expect(start.statusCode).toBe(302);
+    const loc = new URL(start.headers.location as string);
+    expect(loc.searchParams.get("confirmed")).toBe("1");
+    const p2 = loc.searchParams.get("passport")!;
+    const sig2 = crypto.createHash("md5").update(origin + p2).digest("hex");
+    const link2 = `moodlemobile://token=${Buffer.from(`${sig2}:::abcdefabcdef1234567891`).toString("base64")}`;
+    const form = await app.inject({
+      method: "POST",
+      url: "/sites/moodle/token",
+      headers: { origin, "content-type": "application/x-www-form-urlencoded" },
+      payload: new URLSearchParams({ url: link2 }).toString(),
+    });
+    expect(form.body).toContain("QMplus connected");
+    expect(token.read()?.token).toBe("abcdefabcdef1234567891");
     // Status needs the hub token and never shows the QMplus token.
     expect((await app.inject({ method: "GET", url: "/sites/status" })).statusCode).toBe(401);
     const st = await app.inject({ method: "GET", url: "/sites/status", headers: { authorization: "Bearer test-token" } });
