@@ -10,8 +10,14 @@ struct AssistantMacApp: App {
         MenuBarExtra {
             MenuContent(engine: engine)
         } label: {
-            Image(systemName: !engine.alerts.isEmpty ? "exclamationmark.circle"
-                  : engine.isPaused ? "pause.circle" : "brain.head.profile")
+            // Always shows whether it is recording: a red dot, or a pause sign. Alerts add a badge.
+            if engine.isPaused {
+                Image(systemName: engine.alerts.isEmpty ? "pause.circle" : "pause.circle.fill")
+            } else {
+                Image(systemName: engine.alerts.isEmpty ? "record.circle" : "record.circle.fill")
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(.red, .primary)
+            }
         }
         .menuBarExtraStyle(.window)
 
@@ -26,25 +32,43 @@ struct MenuContent: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(engine.statusLine).font(.headline)
+            HStack(spacing: 6) {
+                Circle().fill(engine.isPaused ? Color.secondary : Color.red).frame(width: 8, height: 8)
+                Text(engine.statusLine).font(.headline)
+            }
+            if !engine.isPaused, !engine.nowLine.isEmpty {
+                Text(engine.nowLine).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
             if let error = engine.lastError {
                 Text(error).font(.caption).foregroundStyle(.red)
+            }
+            if let guess = engine.guess {
+                GuessRow(guess: guess, engine: engine)
+            }
+            if !engine.unnamedVoices.isEmpty {
+                Divider()
+                Text("Which voice is yours? Tap it once so only your speech is kept.")
+                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                ForEach(engine.unnamedVoices) { voice in
+                    Button("\u{201C}\(voice.sample)\u{201D}  This is me") { Task { await engine.thisIsMe(speakerId: voice.id) } }
+                }
             }
             if !engine.alerts.isEmpty {
                 Divider()
                 Text("Needs a look").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                ForEach(engine.alerts.prefix(6)) { alert in
+                ForEach(engine.alerts.filter { $0.kind != "guess" }.prefix(6)) { alert in
                     AlertRow(alert: alert, engine: engine)
                 }
             }
             Divider()
             if engine.isPaused {
-                Button("Resume capture") { engine.resume() }
+                Button("Resume recording") { engine.resume() }
             } else {
-                Button("Pause 30 minutes") { engine.pause(for: 30 * 60) }
-                Button("Pause 1 hour") { engine.pause(for: 60 * 60) }
+                Button("Pause 15 minutes") { engine.pause(minutes: 15) }
+                Button("Pause 1 hour") { engine.pause(minutes: 60) }
                 Button("Pause until tomorrow") { engine.pauseUntilTomorrow() }
             }
+            Button("Forget the last 15 minutes") { engine.forgetLast15() }
             Divider()
             Button(engine.isLoadingPlan ? "Writing your plan…" : "Show today's plan") {
                 Task { await engine.loadPlan() }
@@ -101,6 +125,26 @@ struct AlertRow: View {
             }
             .frame(width: 28)
             .help("Dismiss")
+        }
+    }
+}
+
+/// The assistant's guess at what Scott is doing. When it is unsure it asks; one tap answers.
+struct GuessRow: View {
+    let guess: HubGuess
+    @ObservedObject var engine: CaptureEngine
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(guess.question ?? guess.activity).font(.callout).fixedSize(horizontal: false, vertical: true)
+            if guess.question != nil {
+                HStack {
+                    Button("Yes") { Task { await engine.answer(guess, "yes") } }
+                    Button("No") { Task { await engine.answer(guess, "no") } }
+                }
+            } else {
+                Text("\(Int(guess.confidence * 100))% sure").font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 }
