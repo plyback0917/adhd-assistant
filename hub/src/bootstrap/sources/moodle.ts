@@ -1,6 +1,6 @@
 import type { Job } from "../job.js";
 
-/** QMplus deadlines the hub already syncs from the Moodle calendar link. */
+/** QMplus work the hub already syncs (calendar link and the QMplus API reader in sites/moodle). */
 export function moodleSweep(opts: { configured: () => boolean }): Job<Record<string, never>> {
   return {
     id: "moodle",
@@ -12,7 +12,7 @@ export function moodleSweep(opts: { configured: () => boolean }): Job<Record<str
         .all() as Array<{ id: number; title: string; due_at: string | null; status: string; url: string | null; updated_at: string }>;
       if (!rows.length && !opts.configured()) {
         const { Unavailable } = await import("../job.js");
-        throw new Unavailable("QMplus calendar link not added yet");
+        throw new Unavailable("QMplus not connected yet");
       }
       ctx.stage(
         rows.map((r) => ({
