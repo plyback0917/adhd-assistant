@@ -17,8 +17,8 @@ export interface PhoneDeps {
   now: () => Date;
   timezone: () => string;
   push: { sender: PushSender | null; publicKey: string };
-  /** The address the phone opens, e.g. https://mac.tail1234.ts.net/app/ (shown on the pairing page). */
-  publicUrl: string;
+  /** The address the phone opens, e.g. https://mac.tail1234.ts.net (shown on the pairing page). */
+  publicUrl: string | (() => string);
   log: { error: (o: unknown, m: string) => void };
 }
 
@@ -40,7 +40,8 @@ export function registerPhoneRoutes(app: FastifyInstance, d: PhoneDeps) {
   app.get("/pair", async (_req, reply) => {
     const { code, expires_at } = phone.newPairingCode(now());
     const pretty = `${code.slice(0, 4)}-${code.slice(4)}`;
-    const url = d.publicUrl ? `${d.publicUrl.replace(/\/$/, "")}/app/` : "(run scripts/setup-phone.sh first)";
+    const base = typeof d.publicUrl === "function" ? d.publicUrl() : d.publicUrl;
+    const url = base ? `${base.replace(/\/$/, "")}/app/` : "(open Connections > iPhone on the Mac first)";
     const mins = Math.round((Date.parse(expires_at) - now().getTime()) / 60_000);
     return reply
       .type("text/html")
@@ -55,6 +56,31 @@ export function registerPhoneRoutes(app: FastifyInstance, d: PhoneDeps) {
           `<p style="font:600 44px ui-monospace,Menlo,monospace;letter-spacing:.08em;margin:.3em 0">${pretty}</p>` +
           `<p style="color:#5E5E63">It works once, for ${mins} minutes. Reload this page for a new one.</p></body>`,
       );
+  });
+
+  // Scanning the pairing QR opens Safari, whose storage the Home Screen app doesn't share. So
+  // Safari doesn't claim the code itself: the Home Screen app it installs starts at a link that
+  // carries the code (this manifest), and claims it on first open.
+  app.get("/app/pair.webmanifest", async (req, reply) => {
+    const code = String((req.query as { pair?: string }).pair ?? "").toUpperCase();
+    const start = /^[A-Z0-9]{8}$/.test(code) ? `/app/?pair=${code}` : "/app/";
+    return reply
+      .type("application/manifest+json")
+      .header("cache-control", "no-store")
+      .send({
+        name: "Assistant",
+        short_name: "Assistant",
+        id: "/app/",
+        start_url: start,
+        scope: "/app/",
+        display: "standalone",
+        background_color: "#FAF9F6",
+        theme_color: "#FAF9F6",
+        icons: [
+          { src: "/app/icons/icon-192.png", sizes: "192x192", type: "image/png" },
+          { src: "/app/icons/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any maskable" },
+        ],
+      });
   });
 
   const ClaimBody = z.object({ code: z.string().min(4).max(20), name: z.string().max(60).default("iPhone") });

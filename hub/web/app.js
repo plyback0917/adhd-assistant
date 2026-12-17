@@ -3,6 +3,9 @@ import * as now from "./screens/now.js";
 import * as day from "./screens/day.js";
 import * as privacy from "./screens/privacy.js";
 import * as memory from "./screens/memory.js";
+import * as connections from "./screens/connections.js";
+import { mountOnboarding } from "./screens/onboarding.js";
+import { loadStatus as loadSetup, setup, useApi as setupUseApi } from "./setup.js";
 
 // ---------- talking to the hub ----------
 
@@ -94,6 +97,9 @@ export function refresh() {
       if (!store.bootstrap || store.bootstrap.state !== "done") {
         store.bootstrap = await api("/bootstrap/status").catch(() => null);
       }
+      // What's connected, for the "Reconnect" card on Now.
+      await loadSetup();
+      store.setup = setup.status;
     } catch (err) {
       store.error = err;
     } finally {
@@ -195,6 +201,12 @@ async function undo() {
   refresh();
 }
 
+setupUseApi(api);
+setup.subscribe(() => {
+  store.setup = setup.status;
+  store.emit();
+});
+
 export function reportError(err) {
   console.error(err);
   showToast(err?.status === 401 ? "Not connected to the hub" : "That didn't go through. Try again in a moment.");
@@ -206,6 +218,7 @@ const tabs = [
   { id: "now", label: "Now", screen: now },
   { id: "day", label: "Day", screen: day },
   { id: "memory", label: "Memory", screen: memory },
+  { id: "connections", label: "Connections", mount: (el, c) => connections.mount(el, c) },
   { id: "privacy", label: "Privacy", screen: privacy },
 ];
 
@@ -336,10 +349,23 @@ else ctx.queue = (method, path, body) => api(path, { method, body });
 const wanted = location.hash.slice(1);
 if (wanted && !wanted.includes("=")) current = wanted;
 
+// First run on the Mac: the sign-in steps come before anything else.
+const firstRun = inMacApp ? await loadSetup(true).then((s) => s && s.onboarded === false).catch(() => false) : false;
+
 if (phone && !inMacApp && phone.needsPairing?.()) {
   const rerender = () => location.reload();
   phone.mountPairing(el, rerender);
+} else if (firstRun) {
+  document.getElementById("app").classList.add("onboarding");
+  mountOnboarding(el, ctx, () => {
+    document.getElementById("app").classList.remove("onboarding");
+    startApp();
+  });
 } else {
+  startApp();
+}
+
+function startApp() {
   if (phone) {
     if (Array.isArray(phone.phoneTabs)) addTabs(phone.phoneTabs);
     if (!inMacApp) phone.startPhone?.();

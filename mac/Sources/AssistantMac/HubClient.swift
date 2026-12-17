@@ -161,6 +161,27 @@ struct HubClient {
         try await send(request("guesses/\(id)/answer", method: "POST"), json: Body(answer: answer))
     }
 
+    /// Hands the moodlemobile://token=… link from the sign-in window to the hub; returns your name.
+    func finishMoodle(link: String) async throws -> String? {
+        struct Body: Encodable { let url: String }
+        struct Answer: Decodable { let connected: Bool; let name: String? }
+        var req = request("setup/moodle/finish", method: "POST")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONEncoder().encode(Body(url: link))
+        let (data, resp) = try await session.data(for: req)
+        guard (resp as? HTTPURLResponse)?.statusCode == 200 else {
+            struct Err: Decodable { let error: String }
+            let msg = (try? JSONDecoder().decode(Err.self, from: data))?.error ?? "QMplus didn't connect"
+            throw NSError(domain: "Hub", code: 1, userInfo: [NSLocalizedDescriptionKey: msg])
+        }
+        return try JSONDecoder().decode(Answer.self, from: data).name
+    }
+
+    func reportPermissions(accessibility: Bool) async throws {
+        struct Body: Encodable { let accessibility: Bool }
+        try await send(request("setup/permissions/report", method: "POST"), json: Body(accessibility: accessibility))
+    }
+
     func markSeen(_ id: Int) async throws {
         var req = URLRequest(url: baseURL.appendingPathComponent("alerts/\(id)/seen"))
         req.httpMethod = "POST"

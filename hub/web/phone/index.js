@@ -104,12 +104,75 @@ export function startPhone() {
 
 export const needsPairing = () => !getToken();
 
-/** Full-screen pairing form, shown until the phone has a token. */
+/** A pairing code from the QR link (?pair=… or #pair=…), if any. */
+function codeFromLink() {
+  const q = new URLSearchParams(location.search).get("pair") || new URLSearchParams(location.hash.slice(1)).get("pair") || "";
+  return /^[A-Za-z0-9]{8}$/.test(q) ? q.toUpperCase() : "";
+}
+const standalone = () => window.matchMedia?.("(display-mode: standalone)").matches || navigator.standalone === true;
+const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+
+async function claim(code, name) {
+  const r = await fetch("/pair/claim", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ code, name: name || "iPhone" }),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || "That code didn't work.");
+  setToken(j.token);
+  history.replaceState(null, "", location.pathname);
+  started = false;
+  startPhone();
+}
+
+/**
+ * Full-screen pairing, shown until the phone has a token. Scanning the QR code on the Mac opens a
+ * link with the code in it: the Home Screen app claims it by itself. In Safari (whose storage the
+ * Home Screen app doesn't share) it asks to add the page to the Home Screen first, and the app it
+ * adds starts at the same link.
+ */
 export function mountPairing(el, onDone) {
+  const linked = codeFromLink();
+  const errText = (err) => (err.message === "Failed to fetch" ? "Can't reach the Mac. Is Tailscale on, and the Mac awake?" : err.message);
+  if (linked && (standalone() || !isIOS())) {
+    el.innerHTML = `<div class="ph-pair"><h1>Connecting…</h1><p class="ph-muted">Linking this phone to your Mac.</p><p class="ph-error" hidden></p></div>`;
+    claim(linked, isIOS() ? "iPhone" : "Browser")
+      .then(() => onDone?.())
+      .catch((err) => {
+        const e = el.querySelector(".ph-error");
+        e.textContent = `${errText(err)} Show a new code on the Mac (Connections > iPhone) and scan again.`;
+        e.hidden = false;
+      });
+    return;
+  }
+  if (linked) {
+    // iPhone Safari: point the manifest at a start link that carries the code.
+    const m = document.querySelector('link[rel="manifest"]');
+    if (m) m.href = `/app/pair.webmanifest?pair=${linked}`;
+    el.innerHTML = `
+      <div class="ph-pair">
+        <h1>Add it to your Home Screen</h1>
+        <p class="ph-muted">Tap <b>Share</b> at the bottom of Safari, then <b>Add to Home Screen</b>. Open the Assistant from your Home Screen and it connects by itself.</p>
+        <p class="ph-muted">If it asks for a code: <b style="font:600 22px ui-monospace,Menlo,monospace;letter-spacing:.06em">${linked.slice(0, 4)}-${linked.slice(4)}</b></p>
+        <button class="ph-link" type="button" data-here>Use it in Safari instead</button>
+        <p class="ph-error" hidden></p>
+      </div>`;
+    el.querySelector("[data-here]").addEventListener("click", () =>
+      claim(linked, "iPhone (Safari)")
+        .then(() => onDone?.())
+        .catch((err) => {
+          const e = el.querySelector(".ph-error");
+          e.textContent = errText(err);
+          e.hidden = false;
+        }),
+    );
+    return;
+  }
   el.innerHTML = `
     <div class="ph-pair">
       <h1>Connect to your Mac</h1>
-      <p class="ph-muted">On the Mac, open <b>http://127.0.0.1:8787/pair</b>. It shows an 8-letter code.</p>
+      <p class="ph-muted">On the Mac, open the Assistant, go to <b>Connections</b> and tap <b>Show code</b>. Point this phone's camera at it. Or type the 8-letter code under it:</p>
       <form>
         <label>Code<input name="code" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="ABCD-EFGH" required></label>
         <label>Name this phone<input name="name" value="iPhone" maxlength="60"></label>
@@ -124,19 +187,10 @@ export function mountPairing(el, onDone) {
     errEl.hidden = true;
     const data = Object.fromEntries(new FormData(form));
     try {
-      const r = await fetch("/pair/claim", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ code: data.code, name: data.name || "iPhone" }),
-      });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(j.error || "That code didn't work.");
-      setToken(j.token);
-      started = false;
-      startPhone();
+      await claim(data.code, data.name);
       onDone?.();
     } catch (err) {
-      errEl.textContent = err.message === "Failed to fetch" ? "Can't reach the Mac. Is Tailscale on, and the Mac awake?" : err.message;
+      errEl.textContent = errText(err);
       errEl.hidden = false;
     }
   });

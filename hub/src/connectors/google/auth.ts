@@ -81,6 +81,19 @@ export class GoogleAuth {
     return GOOGLE_SCOPES.filter((s) => s.startsWith("https://") && !g.includes(s));
   }
 
+  /** When the saved sign-in was made (null when not connected). */
+  savedAt(): Date | null {
+    const t = this.readToken();
+    return t?.obtained_at ? new Date(t.obtained_at) : null;
+  }
+
+  /** Signs out on this Mac (deletes the saved refresh token). */
+  forget() {
+    fs.rmSync(this.opts.tokenPath, { force: true });
+    this.access = null;
+    this.needsReauth = false;
+  }
+
   /** Builds the consent URL and remembers the PKCE verifier for this state. */
   startUrl(redirectUri: string): string {
     const state = crypto.randomBytes(16).toString("hex");

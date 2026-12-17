@@ -5,15 +5,24 @@ import WebKit
 /// so the Mac and iPhone share one set of screens. The hub key is handed to the page before it
 /// loads, so nothing needs pairing on this Mac.
 @MainActor
-final class MainWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate {
+final class MainWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     static let shared = MainWindowController()
 
     private var window: NSWindow?
     private var webView: WKWebView?
     private var appURL: URL?
 
+    /// Opens the window on a screen of the web app, e.g. "connections" (from a Reconnect alert).
+    func show(route: String) {
+        show()
+        let safe = route.filter { $0.isLetter || $0.isNumber || $0 == "-" }
+        webView?.evaluateJavaScript("location.hash = '\(safe)'", completionHandler: nil)
+    }
+
     func show(settings: AppSettings = .shared) {
         if window == nil { build(settings) }
+        PermissionMonitor.shared.onChange = { [weak self] in self?.tellPage(["permissions": true]) }
+        PermissionMonitor.shared.start()
         // While the window is open the app shows in the Dock and Cmd-Tab, like a normal app.
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
@@ -30,11 +39,13 @@ final class MainWindowController: NSObject, NSWindowDelegate, WKNavigationDelega
         let config = WKWebViewConfiguration()
         let tokenLiteral = (try? String(data: JSONEncoder().encode(settings.hubToken), encoding: .utf8)) ?? "\"\""
         let script = """
-        window.__ASSISTANT_MAC__ = true;
+        window.__ASSISTANT_MAC__ = { caps: ["connectMoodle", "openSettings", "openURL", "openApp"] };
         try { localStorage.setItem('hub.token', \(tokenLiteral)); } catch (e) {}
         """
         config.userContentController.addUserScript(
             WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        // The page asks for sign-in windows and System Settings through this (see SetupBridge).
+        config.userContentController.add(self, name: "assistant")
 
         let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = self
@@ -70,6 +81,52 @@ final class MainWindowController: NSObject, NSWindowDelegate, WKNavigationDelega
     func windowWillClose(_ notification: Notification) {
         // Back to a menu-bar-only app.
         NSApp.setActivationPolicy(.accessory)
+        PermissionMonitor.shared.stop()
+    }
+
+    // MARK: WKScriptMessageHandler
+
+    /// Requests from the web app (only from the hub's own pages), each checked by SetupBridge.
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let app = appURL, let origin = message.frameInfo.request.url,
+              origin.scheme == app.scheme, origin.host == app.host, origin.port == app.port,
+              let body = message.body as? [String: Any], let action = body["action"] as? String else { return }
+        switch action {
+        case "openURL":
+            if let s = body["url"] as? String, let url = URL(string: s), SetupBridge.isAllowedBrowserURL(url) {
+                NSWorkspace.shared.open(url)
+            }
+        case "openSettings":
+            if let pane = body["pane"] as? String, let url = SetupBridge.settingsURL(pane: pane) {
+                NSWorkspace.shared.open(url)
+            }
+        case "requestAccessibility":
+            ActivityTracker.requestAccessibility()
+        case "openApp":
+            if (body["app"] as? String) == "Tailscale", !SetupBridge.openTailscale(),
+               let url = URL(string: "https://tailscale.com/download/mac") {
+                NSWorkspace.shared.open(url)
+            }
+        case "connectMoodle":
+            guard let s = body["url"] as? String, let launch = URL(string: s), launch.scheme == "https",
+                  let siteS = body["site"] as? String, let site = URL(string: siteS), launch.host == site.host else { return }
+            MoodleConnectWindow.open(launch: launch, site: site) { [weak self] outcome in
+                switch outcome {
+                case .connected(let name): self?.tellPage(["connected": "moodle", "name": name ?? ""])
+                case .cancelled: self?.tellPage(["cancelled": "moodle"])
+                case .failed(let msg): self?.tellPage(["error": msg])
+                }
+                self?.show()
+            }
+        default:
+            break
+        }
+    }
+
+    /// Lets the page know something changed (it then re-reads /setup/status).
+    private func tellPage(_ detail: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: detail), let json = String(data: data, encoding: .utf8) else { return }
+        webView?.evaluateJavaScript("window.dispatchEvent(new CustomEvent('assistant:native', { detail: \(json) }))", completionHandler: nil)
     }
 
     // MARK: WKNavigationDelegate

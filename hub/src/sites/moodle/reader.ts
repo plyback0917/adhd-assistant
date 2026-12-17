@@ -87,15 +87,17 @@ export function moodleReader(o: MoodleReaderOptions): SiteReader {
   const site = o.site.replace(/\/+$/, "");
   const host = new URL(site).hostname;
   let last: Record<string, unknown> = {};
-  let authBroken = false;
+  // The token QMplus refused; a newly connected token clears it without a restart.
+  let brokenToken: string | null = null;
+  const authBrokenNow = () => brokenToken !== null && o.token.read()?.token === brokenToken;
   return {
     id: "moodle",
     label: o.label ?? "QMplus",
     auth: "api-token",
     origin: new URL(site).origin,
     intervalMs: o.intervalMs,
-    connected: () => o.token.exists() && !authBroken,
-    status: () => ({ ...last, connected: o.token.exists() && !authBroken, needs_reconnect: authBroken }),
+    connected: () => o.token.exists() && !authBrokenNow(),
+    status: () => ({ ...last, connected: o.token.exists() && !authBrokenNow(), needs_reconnect: authBrokenNow() }),
     async poll(ctx: SyncContext) {
       const saved = o.token.read();
       if (!saved) throw new Error("QMplus is not connected");
@@ -429,13 +431,13 @@ export function moodleReader(o: MoodleReaderOptions): SiteReader {
         }
       } catch (err) {
         if (err instanceof MoodleError && err.auth) {
-          authBroken = true;
+          brokenToken = saved.token;
           ctx.alerts.raise({
             kind: "auth",
             severity: "high",
             title: "Reconnect QMplus",
-            body: "QMplus stopped accepting the assistant's sign-in, so assignments aren't being checked. Ask Claude to reconnect QMplus (one sign-in).",
-            url: `${site}/my/`,
+            body: "QMplus stopped accepting the assistant's sign-in, so assignments aren't being checked. Open Connections and sign in to QMplus once more.",
+            url: "/app/#connections",
             dedupe_key: `auth:moodle:${now.toISOString().slice(0, 10)}`,
           });
           throw err;

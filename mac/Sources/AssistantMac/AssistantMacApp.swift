@@ -116,7 +116,11 @@ struct AlertRow: View {
             Image(systemName: alert.severity == "high" ? "exclamationmark.triangle.fill" : "bell")
                 .foregroundStyle(alert.severity == "high" ? Color.orange : Color.secondary)
             Button {
-                if let s = alert.url, let url = URL(string: s) { NSWorkspace.shared.open(url) }
+                if let s = alert.url, s.hasPrefix("/app/") {
+                    // A screen of the assistant, e.g. Connections for a sign-in that needs redoing.
+                    let route = s.split(separator: "#").dropFirst().first.map(String.init) ?? "now"
+                    MainWindowController.shared.show(route: route)
+                } else if let s = alert.url, let url = URL(string: s) { NSWorkspace.shared.open(url) }
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(alert.title).font(.callout.weight(.medium)).fixedSize(horizontal: false, vertical: true)
