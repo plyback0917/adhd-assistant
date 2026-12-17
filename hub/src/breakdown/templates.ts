@@ -3,7 +3,7 @@ import { shortTitle } from "./classify.js";
 import type { Energy, Facts, Step, TaskType } from "./types.js";
 
 /** Bump when templates change, so stored breakdowns are rebuilt (progress is carried by step key). */
-export const TEMPLATE_VERSION = 1;
+export const TEMPLATE_VERSION = 2;
 export const MAX_STEPS = 14;
 /** No step longer than this (except atomic ones): the longest stretch worth asking for. */
 export const MAX_STEP_MINUTES = 25;
@@ -116,6 +116,15 @@ function specs(type: TaskType, T: string, f: Facts): Spec[] {
         ["admin.do", "Fill it in, or write 3 sentences: what you need, by when, thanks", 10, "low", "Every field or sentence is written"],
         ["admin.send", "Read it once, then send, submit or pay", 2, "low", "It is sent"],
         ["admin.proof", "Save the confirmation and note any follow-up date", 2, "low", "Confirmation saved"],
+      ];
+    case "submission":
+      return [
+        ["sub.start", `Open your draft for ${T} and scroll to the end`, 2, "low", "The draft is open"],
+        ["sub.brief", "Open the task page next to it and list what it asks for", 5, "low", "A short checklist exists"],
+        ["sub.gap", "Tick the checklist against the draft and mark the one biggest gap", 5, "low", "Every item has a tick or a mark"],
+        ["sub.fix", "Fix that gap only. Good enough beats perfect here", 25, "high", "The marked gap is filled"],
+        ["sub.file", `Save or export it${f.format ? ` as ${f.format}` : ""} with a clear file name`, 5, "low", "The file is ready"],
+        ["sub.submit", `Upload to ${submit} and screenshot the confirmation`, 5, "low", "Confirmation screenshot saved"],
       ];
     case "appointment":
       return [
