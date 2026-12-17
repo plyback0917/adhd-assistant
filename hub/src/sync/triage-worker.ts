@@ -2,6 +2,7 @@ import type { Store } from "../db.js";
 import type { Llm } from "../agent/llm.js";
 import { applyTriage } from "../agent/apply-triage.js";
 import type { Alerts } from "./alerts.js";
+import { recordCommitments } from "../memory/commitments.js";
 
 /**
  * Sends mail that passed the pre-filter to the local model, a few at a time, and turns what
@@ -28,7 +29,15 @@ export async function drainMailTriage(
     store.setItemTriage(item.id, result ?? { error: "triage failed" });
     done++;
     if (!result) continue;
-    applyTriage(store, result, { source: "gmail", refBase: `gmail:${item.ext_id}`, url: item.url });
+    const ids = applyTriage(store, result, { source: "gmail", refBase: `gmail:${item.ext_id}`, url: item.url });
+    // Mail asks things of Scott: remember who asked, linked to the same tasks.
+    recordCommitments(store, result.tasks, ids, {
+      source: "mail",
+      direction: "asked",
+      said_at: item.occurred_at,
+      item_id: item.id,
+      who: item.sender?.replace(/\s*<.*>$/, "").slice(0, 120) ?? null,
+    });
     const recent = now().getTime() - new Date(item.occurred_at).getTime() < 48 * 3600_000;
     if (result.category === "needs_you_today" && recent) {
       alerts.raise({

@@ -2,6 +2,8 @@ import Database from "better-sqlite3";
 import fs from "node:fs";
 import path from "node:path";
 import { ACTIVITY_SCHEMA, ActivityStore } from "./activity/store.js";
+import { MEMORY_SCHEMA } from "./memory/schema.js";
+import { MemoryStore } from "./memory/store.js";
 
 export type TaskStatus = "open" | "done" | "dropped";
 
@@ -197,13 +199,16 @@ export function openDb(file: string) {
   db.pragma("secure_delete = ON");
   db.exec(SCHEMA);
   db.exec(ACTIVITY_SCHEMA);
+  db.exec(MEMORY_SCHEMA);
   return new Store(db);
 }
 
 export class Store {
   readonly activity: ActivityStore;
+  readonly memory: MemoryStore;
   constructor(readonly db: Database.Database) {
     this.activity = new ActivityStore(db);
+    this.memory = new MemoryStore(db);
   }
 
   addEvent(e: CaptureEvent): number {
