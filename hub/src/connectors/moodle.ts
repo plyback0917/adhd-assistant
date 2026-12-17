@@ -1,5 +1,7 @@
 import ical, { type VEvent } from "node-ical";
 import type { Store } from "../db.js";
+import type { Connector } from "./types.js";
+import { similarTitle } from "../sites/moodle/reader.js";
 
 export interface Deadline {
   uid: string;
@@ -47,6 +49,14 @@ export async function syncMoodle(store: Store, icalUrl: string, fetchImpl: typeo
   if (!res.ok) throw new Error(`Moodle calendar fetch failed: HTTP ${res.status}`);
   const deadlines = parseMoodleIcal(await res.text());
   for (const d of deadlines) {
+    // Already read in full through the QMplus API (see sites/moodle): that task is the one to keep.
+    const eventId = /^(\d+)@/.exec(d.uid)?.[1];
+    if (eventId && store.getState(`moodle:event:${eventId}`)) continue;
+    // Or the API task for the same work exists under another event id: same due time, same name.
+    const api = store.db
+      .prepare(`SELECT title FROM tasks WHERE source='moodle' AND source_ref NOT LIKE '%@%' AND due_at=?`)
+      .all(d.due_at) as Array<{ title: string }>;
+    if (api.some((t) => similarTitle(t.title, d.title))) continue;
     store.upsertTask({
       title: d.course ? `${d.course}: ${d.title}` : d.title,
       due_at: d.due_at,
@@ -57,4 +67,17 @@ export async function syncMoodle(store: Store, icalUrl: string, fetchImpl: typeo
     });
   }
   return deadlines.length;
+}
+
+/** The calendar feed on the shared scheduler. The link comes from MOODLE_ICAL_URL or is made by the QMplus API connection. */
+export function moodleIcalConnector(opts: { url: () => string | null; intervalMs: number; fetchImpl?: typeof fetch }): Connector {
+  return {
+    id: "moodle.ical",
+    intervalMs: opts.intervalMs,
+    enabled: () => Boolean(opts.url()),
+    async poll(ctx) {
+      const n = await syncMoodle(ctx.store, opts.url()!, opts.fetchImpl);
+      return `synced ${n} deadlines`;
+    },
+  };
 }

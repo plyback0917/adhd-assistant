@@ -15,6 +15,8 @@ export interface Task {
   status: TaskStatus;
   notes: string | null;
   url: string | null;
+  /** The brief, rules and marking criteria a site reader found (plain text, about 6 KB max). */
+  details?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -199,6 +201,9 @@ export function openDb(file: string) {
   db.exec(SCHEMA);
   db.exec(ACTIVITY_SCHEMA);
   db.exec(BOOTSTRAP_SCHEMA);
+  // Added later; other branches add the same column the same way, so check before altering.
+  const cols = db.prepare(`PRAGMA table_info(tasks)`).all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === "details")) db.exec(`ALTER TABLE tasks ADD COLUMN details TEXT`);
   return new Store(db);
 }
 
@@ -236,6 +241,8 @@ export class Store {
     source_ref: string | null;
     notes?: string | null;
     url?: string | null;
+    /** Left unchanged when not given. */
+    details?: string | null;
   }): number {
     if (t.source_ref) {
       const existing = this.db.prepare(`SELECT id FROM tasks WHERE source_ref = ?`).get(t.source_ref) as
@@ -245,19 +252,56 @@ export class Store {
         this.db
           .prepare(
             `UPDATE tasks SET title=@title, due_at=@due_at, notes=@notes, url=@url,
+             details=COALESCE(@details, details),
              updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=@id`,
           )
-          .run({ notes: null, url: null, ...t, id: existing.id });
+          .run({ notes: null, url: null, details: null, ...t, id: existing.id });
         return existing.id;
       }
     }
     const r = this.db
       .prepare(
-        `INSERT INTO tasks (title, due_at, source, source_ref, notes, url)
-         VALUES (@title, @due_at, @source, @source_ref, @notes, @url)`,
+        `INSERT INTO tasks (title, due_at, source, source_ref, notes, url, details)
+         VALUES (@title, @due_at, @source, @source_ref, @notes, @url, @details)`,
       )
-      .run({ notes: null, url: null, ...t });
+      .run({ notes: null, url: null, details: null, ...t });
     return Number(r.lastInsertRowid);
+  }
+
+  taskByRef(ref: string): Task | null {
+    return (this.db.prepare(`SELECT * FROM tasks WHERE source_ref=?`).get(ref) as Task | undefined) ?? null;
+  }
+
+  /**
+   * Gives a task a new source_ref (e.g. an iCal deadline later found through the API), keeping
+   * its id, status and resume points. If both exist, the older task wins and the newer is merged in.
+   */
+  rekeyTask(oldRef: string, newRef: string) {
+    const old = this.taskByRef(oldRef);
+    if (!old) return;
+    const cur = this.taskByRef(newRef);
+    this.db.transaction(() => {
+      if (!cur) {
+        this.db.prepare(`UPDATE tasks SET source_ref=? WHERE id=?`).run(newRef, old.id);
+        return;
+      }
+      const [keep, drop] = old.id < cur.id ? [old, cur] : [cur, old];
+      this.db.prepare(`UPDATE resume_points SET task_id=? WHERE task_id=?`).run(keep.id, drop.id);
+      // Other tables that point at tasks (the step breakdowns, when that feature is present).
+      const hasBreakdowns = this.db.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_breakdowns'`).get();
+      if (hasBreakdowns) {
+        const kept = this.db.prepare(`SELECT 1 FROM task_breakdowns WHERE task_id=?`).get(keep.id);
+        if (kept) this.db.prepare(`DELETE FROM task_breakdowns WHERE task_id=?`).run(drop.id);
+        else this.db.prepare(`UPDATE task_breakdowns SET task_id=? WHERE task_id=?`).run(keep.id, drop.id);
+      }
+      // Keep the richer copy's brief and link.
+      this.db
+        .prepare(`UPDATE tasks SET details=COALESCE(details, ?), url=COALESCE(url, ?) WHERE id=?`)
+        .run(drop.details ?? null, drop.url, keep.id);
+      this.db.prepare(`DELETE FROM tasks WHERE id=?`).run(drop.id);
+      this.db.prepare(`UPDATE tasks SET source_ref=? WHERE id=?`).run(newRef, keep.id);
+      if (drop.status !== "open" && keep.status === "open") this.setTaskStatus(keep.id, drop.status);
+    })();
   }
 
   setTaskStatus(id: number, status: TaskStatus) {
