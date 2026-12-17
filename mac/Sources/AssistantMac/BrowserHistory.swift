@@ -16,6 +16,10 @@ struct BrowserHistory {
     private let fm = FileManager.default
     private let home = FileManager.default.homeDirectoryForCurrentUser
 
+    init(settings: AppSettings) {
+        self.settings = settings
+    }
+
     /// Chrome profiles: Default, Profile 1, ...
     func chromeHistoryFiles() -> [URL] {
         let base = home.appendingPathComponent("Library/Application Support/Google/Chrome")
@@ -32,12 +36,12 @@ struct BrowserHistory {
 
     /// New visits since the saved cursor for each file. Cursors move forward only once sent.
     func newVisits() -> [(browser: String, file: URL, visits: [PageVisit], cursor: Double)] {
-        var out: [(String, URL, [PageVisit], Double)] = []
+        var out: [(browser: String, file: URL, visits: [PageVisit], cursor: Double)] = []
         for file in chromeHistoryFiles() where changed(file) {
-            if let r = read(file: file, chrome: true) { out.append(("chrome", file, r.0, r.1)) }
+            if let r = read(file: file, chrome: true) { out.append((browser: "chrome", file: file, visits: r.0, cursor: r.1)) }
         }
         if let f = safariHistoryFile(), changed(f), let r = read(file: f, chrome: false) {
-            out.append(("safari", f, r.0, r.1))
+            out.append((browser: "safari", file: f, visits: r.0, cursor: r.1))
         }
         return out
     }

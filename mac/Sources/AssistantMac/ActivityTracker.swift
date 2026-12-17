@@ -211,7 +211,7 @@ final class ActivityTracker {
         return Sample(kind: kind, app: name, bundleId: app.bundleIdentifier, title: title, url: url, at: now)
     }
 
-    static func isExcluded(app: String?, title: String?, url: String?, settings: AppSettings) -> Bool {
+    nonisolated static func isExcluded(app: String?, title: String?, url: String?, settings: AppSettings) -> Bool {
         let a = (app ?? "").lowercased()
         if settings.excludedApps.contains(where: { !$0.isEmpty && a.contains($0.lowercased()) }) { return true }
         let t = (title ?? "").lowercased()
@@ -225,7 +225,7 @@ final class ActivityTracker {
     }
 
     /// Focused window title, and the page URL for browsers that expose it (Safari does).
-    static func windowInfo(pid: pid_t) -> (String?, String?) {
+    nonisolated static func windowInfo(pid: pid_t) -> (String?, String?) {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.25)
         var window: CFTypeRef?
@@ -241,7 +241,7 @@ final class ActivityTracker {
         return (title as? String, url)
     }
 
-    static func power() -> (onBattery: Bool, percent: Double?) {
+    nonisolated static func power() -> (onBattery: Bool, percent: Double?) {
         guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
               let list = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef] else { return (false, nil) }
         for source in list {
@@ -255,7 +255,7 @@ final class ActivityTracker {
     }
 
     /// Asks macOS to show the Accessibility prompt. Only called from a button in Settings.
-    static func requestAccessibility() {
+    nonisolated static func requestAccessibility() {
         let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
         _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
     }
