@@ -61,3 +61,14 @@ skipped by default; edit the lists in Settings. Pause from the menu bar at any t
 
 Phase 1 scaffold. Not yet built: resume-point detection on the Mac, iMessage reading,
 background browsing, notifications/nudges, iPhone app.
+
+## Design tooling for Claude Code
+
+`.claude/` sets up design help for any Claude Code session in this repo:
+
+- **frontend-design** (Anthropic plugin) for building new screens.
+- **Impeccable** (`/impeccable critique`, `audit`, `quieter`, `polish`) for reviewing UI. Apache-2.0.
+- **web-design-guidelines** (Vercel, MIT, vendored in `.claude/skills/`) to audit `hub/web/` against accessibility and UX rules.
+
+Claude Code asks once to trust the two plugin marketplaces the first time the repo is opened.
+Why these were chosen: https://claude.ai/artifact/HhfGn1Nrcb74vZWNkDe6A7
