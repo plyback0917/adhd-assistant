@@ -6,6 +6,7 @@ import { MEMORY_SCHEMA } from "./memory/schema.js";
 import { MemoryStore } from "./memory/store.js";
 import { BOOTSTRAP_SCHEMA } from "./bootstrap/schema.js";
 import { PHONE_SCHEMA, PhoneStore } from "./phone/store.js";
+import { moveTaskReferences } from "./tasks/hygiene.js";
 
 export type TaskStatus = "open" | "done" | "dropped";
 
@@ -312,6 +313,7 @@ export class Store {
       this.db
         .prepare(`UPDATE tasks SET details=COALESCE(details, ?), url=COALESCE(url, ?) WHERE id=?`)
         .run(drop.details ?? null, drop.url, keep.id);
+      moveTaskReferences(this, drop.id, keep.id);
       this.db.prepare(`DELETE FROM tasks WHERE id=?`).run(drop.id);
       this.db.prepare(`UPDATE tasks SET source_ref=? WHERE id=?`).run(newRef, keep.id);
       if (drop.status !== "open" && keep.status === "open") this.setTaskStatus(keep.id, drop.status);
