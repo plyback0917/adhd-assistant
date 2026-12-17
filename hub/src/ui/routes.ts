@@ -3,13 +3,14 @@ import { fileURLToPath } from "node:url";
 import fastifyStatic from "@fastify/static";
 import type { FastifyInstance } from "fastify";
 import { config } from "../config.js";
-import type { Store } from "../db.js";
+import type { Store, Task } from "../db.js";
 import { captureState } from "../activity/routes.js";
 import { daySummary } from "../activity/nudges.js";
 import { buildTimeline } from "../activity/timeline.js";
 import { dayBounds, dayIn, minutesIn } from "../tz.js";
 import type { BreakdownEngine } from "../breakdown/engine.js";
 import { isPastAppointment } from "../breakdown/classify.js";
+import { priorityScore, weightOf } from "../breakdown/priority.js";
 import { type PlanStore, type StoredPlan, parsePlan } from "./plan.js";
 
 export interface UiDeps {
@@ -88,18 +89,24 @@ export function buildToday(deps: UiDeps, skip: ReadonlySet<number> = new Set()) 
     focusId = guess.task_id;
     focusWhy = "doing";
   } else {
+    // Rank by grade weight and deadline. Deadlines more than a week gone are probably stale
+    // (old imports), so they never become the focus. Today's plan only wins when its first
+    // must-do is close to the top score, so a model slip can't put a 3% item over a 40% one.
+    // Heavy pieces (20% or more) stay in the running for two weeks, since late submission may still count.
+    const staleBefore = (x: Task) => t.getTime() - ((weightOf(x) ?? 0) >= 20 ? 14 : 7) * 86400_000;
+    const ranked = [...open.values()]
+      .filter((x) => x.due_at && Date.parse(x.due_at) >= staleBefore(x))
+      .map((x) => ({ x, score: priorityScore(x, t) }))
+      .sort((a, b) => b.score - a.score);
+    const best = ranked[0];
     const fromPlan = plan?.today.find((i) => i.task_id && open.has(i.task_id));
-    if (fromPlan) {
+    const planScore = fromPlan ? ranked.find((r) => r.x.id === fromPlan.task_id)?.score ?? 0 : 0;
+    if (fromPlan && best && planScore >= 0.6 * best.score) {
       focusId = fromPlan.task_id;
       focusWhy = "plan";
-    } else {
-      // Deadlines more than a week gone are probably stale (old imports), so they never become the focus.
-      const staleBefore = t.getTime() - 7 * 86400_000;
-      const due = [...open.values()].filter((x) => x.due_at && Date.parse(x.due_at) >= staleBefore).sort((x, y) => Date.parse(x.due_at!) - Date.parse(y.due_at!))[0];
-      if (due) {
-        focusId = due.id;
-        focusWhy = "due";
-      }
+    } else if (best) {
+      focusId = best.x.id;
+      focusWhy = "due";
     }
   }
   const focusTask = focusId ? open.get(focusId)! : null;
