@@ -51,6 +51,8 @@ CREATE TABLE IF NOT EXISTS task_meta (
 );
 `;
 
+const FOLLOW_UP_WORDS = /\b(review|check)?\s*(submission\s+)?(penalt\w*|late submission|extension|appeal|feedback|grades?|marks?|resubmi\w*|mitigating|self-certif\w*)\b/gi;
+
 const ready = new WeakSet<Database.Database>();
 export function ensureSchema(db: Database.Database) {
   if (ready.has(db)) return;
@@ -532,6 +534,7 @@ export function closeOnEvidence(
   subject: string,
   text: string,
   now: Date,
+  excludeId?: number,
 ): number | null {
   ensureSchema(store.db);
   const snippet = detectSubmission(text);
@@ -540,9 +543,11 @@ export function closeOnEvidence(
     title: `${subject} ${snippet}`.slice(0, 400),
     source: "mac.screen",
   };
-  const fp = features(probe);
+  // Evidence names the work; what kind of action the probe sounds like doesn't matter.
+  const fp = { ...features(probe), action: null, followUp: false };
   const hits = new Set<number>();
   for (const t of store.openTasks()) {
+    if (t.id === excludeId) continue;
     const c = compare(probe, t, fp, features(t));
     if (!c.match) continue;
     if (isProtected(t.source) && c.strength !== "strong") continue;
@@ -795,7 +800,7 @@ export function cleanup(
     for (const g of groups) {
       if (
         g.members.length < 2 &&
-        !g.members.some((m) => m.status === "open" && detectSubmission(m.notes))
+        !g.members.some((m) => m.status === "open" && !features(m).followUp && detectSubmission(m.notes))
       )
         continue;
       const [head, ...rest] = g.members;
@@ -820,6 +825,7 @@ export function cleanup(
         )
           res.merged++;
       const evidence = g.members
+        .filter((m) => !features(m).followUp)
         .map((m) => detectSubmission(m.notes))
         .find(Boolean);
       const anyDone = rest.some((m) => m.status === "done");
@@ -835,6 +841,12 @@ export function cleanup(
         )
           res.closed++;
       }
+    }
+    // 4b. A follow-up ("review the late penalty") that quotes a submission closes the work it is about.
+    for (const t of store.openTasks()) {
+      if (!features(t).followUp || !detectSubmission(t.notes)) continue;
+      const subject = t.title.replace(FOLLOW_UP_WORDS, " ");
+      if (closeOnEvidence(store, subject, t.notes ?? "", now, t.id) !== null) res.closed++;
     }
     // 5. Expire.
     res.expired = expire(store, now);

@@ -30,6 +30,10 @@ export interface Features {
   org: Set<string>;
   application: boolean;
   evidence: string;
+  /** What kind of action the title starts with (read, make, hand in, meet, talk), if any. */
+  action: string | null;
+  /** Mentions an after-the-fact follow-up (penalty, extension, appeal, feedback...). */
+  followUp: boolean;
 }
 
 const LABELS = [
@@ -132,6 +136,8 @@ export function features(t: TaskLike): Features {
     org,
     application,
     evidence: evidenceKey(t.notes),
+    action: actionKind(t.title),
+    followUp: FOLLOW_UP.test(t.title),
   };
 }
 
@@ -183,6 +189,29 @@ const hours = (a?: string | null, b?: string | null) => {
   return Math.abs(Date.parse(a) - Date.parse(b)) / 3600_000;
 };
 
+const ACTIONS: Array<[string, RegExp]> = [
+  ["read", /^(review|read|check|verify|look|download|open|study|watch)$/],
+  ["make", /^(write|rewrite|prepare|draft|make|design|build|identify|test|calculate|create|edit|fix|finish|work|do|start|continue)$/],
+  ["handin", /^(submit|upload|complete|apply|enter|fill|register|sign)$/],
+  ["meet", /^(attend|meet|join|go)$/],
+  ["talk", /^(send|reply|email|ask|clarify|contact|confirm|tell|call|message|paste|share|request)$/],
+];
+const FOLLOW_UP = /\b(penalt\w*|late submission|extension|appeal|feedback|grades?|marks?|resubmi\w*|EC|mitigating|self-certif\w*)\b/i;
+
+/** Checking or making something before handing it in is part of handing it in. */
+function actionsCompatible(a: string, b: string) {
+  return a === b || ((a === "handin" || b === "handin") && (a === "read" || a === "make" || b === "read" || b === "make"));
+}
+
+function actionKind(title: string): string | null {
+  const first = title
+    .toLowerCase()
+    .replace(/^[^a-z]+/, "")
+    .split(/[^a-z]+/)[0];
+  for (const [kind, re] of ACTIONS) if (re.test(first)) return kind;
+  return null;
+}
+
 export function compare(a: TaskLike, b: TaskLike, fa = features(a), fb = features(b)): Comparison {
   const no = (reason: string, veto = true): Comparison => ({ match: false, veto, reason, score: 0 });
   // Vetoes.
@@ -202,12 +231,19 @@ export function compare(a: TaskLike, b: TaskLike, fa = features(a), fb = feature
   const jaccard = fa.tokens.size + fb.tokens.size - shared ? shared / (fa.tokens.size + fb.tokens.size - shared) : 0;
   const sharedDistinctive = [...fa.tokens].filter((t) => fb.tokens.has(t) && distinctive(t)).length;
 
+  // A follow-up about a submission (penalty, extension, feedback) is not the submission.
+  if (fa.followUp !== fb.followUp) return no("follow-up vs the work itself", false);
   // Strong: the same assignment by its identifiers.
   if (fa.seq !== null && fa.seq === fb.seq) {
     if (fa.courses.size && fb.courses.size) return { match: true, strength: "strong", reason: "same SEQ and course", score: 1 };
     if (containment >= 0.5 || (fa.weight !== null && fa.weight === fb.weight)) {
       return { match: true, strength: "strong", reason: "same SEQ", score: 0.95 };
     }
+  }
+  // Different kinds of action on the same thing are different tasks
+  // ("Write the report" is not "Review the lab pack"; "Attend session 1" is not "Design part for session 1").
+  if (!(fa.application && fb.application) && fa.action && fb.action && !actionsCompatible(fa.action, fb.action)) {
+    return no(`different action (${fa.action} vs ${fb.action})`, false);
   }
   const sameNumbered = [...fa.numbered].some(([l, n]) => fb.numbered.get(l) === n);
   if (sameNumbered) {
