@@ -128,6 +128,8 @@ export function keepTask(store: Store, id: number, now: Date): boolean {
   if (!t) return false;
   if (t.status === "dropped") store.setTaskStatus(id, "open");
   setAuto(store, id, "kept", "kept by hand", now);
+  // It stands on its own again, so its merges no longer apply (and can't be "undone" later).
+  store.db.prepare(`UPDATE task_merges SET undone_at=? WHERE from_id=? AND undone_at IS NULL`).run(now.toISOString(), id);
   return true;
 }
 
