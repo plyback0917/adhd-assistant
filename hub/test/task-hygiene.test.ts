@@ -222,21 +222,21 @@ describe("one-off clean-up of what is already there", () => {
 
   it("moves references from any table and can be undone", () => {
     const store = openDb(":memory:");
-    store.db.exec(`CREATE TABLE task_breakdowns (task_id INTEGER PRIMARY KEY, steps TEXT)`);
-    store.db.exec(`CREATE TABLE commitments (id INTEGER PRIMARY KEY, task_id INTEGER, status TEXT NOT NULL DEFAULT 'open', updated_at TEXT)`);
-    store.db.exec(`CREATE TRIGGER commitments_follow_task AFTER UPDATE OF status ON tasks BEGIN
-      UPDATE commitments SET status=NEW.status WHERE task_id=NEW.id AND status='open' AND NEW.status IN ('done','dropped'); END;`);
+    store.db.exec(`CREATE TABLE x_breakdowns (task_id INTEGER PRIMARY KEY, steps TEXT)`);
+    store.db.exec(`CREATE TABLE x_commitments (id INTEGER PRIMARY KEY, task_id INTEGER, status TEXT NOT NULL DEFAULT 'open', updated_at TEXT)`);
+    store.db.exec(`CREATE TRIGGER x_commitments_follow_task AFTER UPDATE OF status ON tasks BEGIN
+      UPDATE x_commitments SET status=NEW.status WHERE task_id=NEW.id AND status='open' AND NEW.status IN ('done','dropped'); END;`);
     const [a, b] = seed(store, [
       ["Submit mySkills Task 3 for ECS533U", "mac.screen", "2026-12-18T23:59:00Z"],
       ["Submit mySkills Task 3 - Submission Link (3%)", "mac.screen", "2026-12-18T10:00:00Z"],
     ]);
     store.addResumePoint({ task_id: b, captured_at: NOW.toISOString(), app: "Word", document: "d", location: null, progress: null, context: [], summary: "s" });
-    store.db.prepare(`INSERT INTO task_breakdowns (task_id, steps) VALUES (?, 'steps')`).run(b);
-    store.db.prepare(`INSERT INTO commitments (task_id) VALUES (?)`).run(b);
+    store.db.prepare(`INSERT INTO x_breakdowns (task_id, steps) VALUES (?, 'steps')`).run(b);
+    store.db.prepare(`INSERT INTO x_commitments (task_id) VALUES (?)`).run(b);
     expect(mergeTasks(store, b, a, "test", NOW)).toBe(true);
     expect(store.latestResumePoint(a)?.document).toBe("d");
-    expect(store.db.prepare(`SELECT task_id FROM task_breakdowns`).get()).toEqual({ task_id: a });
-    expect(store.db.prepare(`SELECT task_id, status FROM commitments`).get()).toEqual({ task_id: a, status: "open" });
+    expect(store.db.prepare(`SELECT task_id FROM x_breakdowns`).get()).toEqual({ task_id: a });
+    expect(store.db.prepare(`SELECT task_id, status FROM x_commitments`).get()).toEqual({ task_id: a, status: "open" });
     expect(store.getTask(a)?.due_at).toBe("2026-12-18T10:00:00Z"); // earliest future date
     const mergeId = (store.db.prepare(`SELECT id FROM task_merges`).get() as { id: number }).id;
     expect(undoMerge(store, mergeId, NOW)).toBe(true);
