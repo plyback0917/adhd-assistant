@@ -190,6 +190,18 @@ describe("QMplus site reader", () => {
     expect(store.taskByRef("moodle:quiz:21")!.status).toBe("done");
   });
 
+  it("closes copies of submitted work picked up from the screen or mail, never manual ones", async () => {
+    const { store, conn, ctx, m } = setup();
+    const screen = store.upsertTask({ title: "Submit: ECS essay (40%)", due_at: null, source: "mac.screen", source_ref: "s1" });
+    const other = store.upsertTask({ title: "MTH402 essay plan", due_at: null, source: "gmail", source_ref: "g1" });
+    const mine = store.upsertTask({ title: "ECS essay", due_at: null, source: "manual", source_ref: null });
+    m.setStatus("submitted");
+    await conn.poll(ctx);
+    expect(store.getTask(screen)!.status).toBe("done");
+    expect(store.getTask(other)!.status).toBe("open");
+    expect(store.getTask(mine)!.status).toBe("open");
+  });
+
   it("merges a deadline the calendar feed already added instead of duplicating it", async () => {
     const { store, conn, ctx } = setup();
     const ics = [

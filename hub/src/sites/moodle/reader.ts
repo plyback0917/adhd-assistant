@@ -539,7 +539,7 @@ export function similarTitle(a: string, b: string): boolean {
     new Set(
       s
         .toLowerCase()
-        .replace(/\b(is due|should be completed|due|opens|closes)\b/g, " ")
+        .replace(/\b(is due|should be completed|due|opens|closes|submit|submitted|finish|complete)\b/g, " ")
         .split(/[^\p{L}\p{N}]+/u)
         .filter((w) => w.length > 2),
     );
