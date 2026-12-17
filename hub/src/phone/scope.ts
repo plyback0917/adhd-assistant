@@ -38,6 +38,11 @@ const APP_ROUTES: Array<[string, RegExp]> = [
   ["GET", /^\/places$/],
   ["PUT", /^\/places$/],
   ["GET", /^\/phone\/me$/],
+  // Life memory: ask what happened, see open promises, "remember this"
+  ["POST", /^\/memory\/(recall|note)$/],
+  ["GET", /^\/memory\/(search|day)$/],
+  ["GET", /^\/commitments$/],
+  ["POST", /^\/commitments\/\d+\/done$/],
 ];
 
 /** Routes the Shortcuts token may use: report what happens, capture, pause. Never read. */
@@ -45,6 +50,7 @@ export const SHORTCUT_ROUTES: Array<[string, RegExp]> = [
   ["POST", /^\/phone\/events$/],
   ["POST", /^\/location$/],
   ["POST", /^\/captures$/],
+  ["POST", /^\/memory\/note$/],
   ["POST", /^\/capture\/(pause|resume)$/],
   ["GET", /^\/capture\/state$/],
 ];
