@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import type { Store } from "../db.js";
 import type { Llm } from "../agent/llm.js";
@@ -38,7 +39,7 @@ export function allJobs(d: { googleAuth: GoogleAuth; mac: MacEnv; store: Store }
     driveSweep(d.googleAuth),
     contactsSweep(d.googleAuth),
     tasksSweep(d.googleAuth),
-    moodleSweep({ configured: () => Boolean(config.moodleIcalUrl) }),
+    moodleSweep({ configured: () => Boolean(config.moodleIcalUrl) || fs.existsSync(config.moodleTokenPath) }),
     macContactsSweep(d.mac),
     imessageSweep(d.mac),
     notesSweep(d.mac),

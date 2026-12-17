@@ -3,7 +3,12 @@ import Fastify from "fastify";
 import { z } from "zod";
 import { config } from "./config.js";
 import { openDb } from "./db.js";
-import { syncMoodle } from "./connectors/moodle.js";
+import { moodleIcalConnector, syncMoodle } from "./connectors/moodle.js";
+import { MoodleToken } from "./sites/moodle/token.js";
+import { moodleReader } from "./sites/moodle/reader.js";
+import { allowedReaders, siteConnector } from "./sites/index.js";
+import { SITE_HANDOFF_ROUTES, registerSiteRoutes, siteCorsHeaders } from "./sites/routes.js";
+import { readBattery } from "./bootstrap/sources/mac/battery.js";
 import { type Llm, defaultLlm } from "./agent/llm.js";
 import { applyTriage } from "./agent/apply-triage.js";
 import { friendlyTime } from "./agent/plan.js";
@@ -48,6 +53,11 @@ export interface ServerOptions {
   memorySink?: MemorySink;
   bootstrapJobs?: Job[];
   macEnv?: MacEnv;
+  /** QMplus web-service token file and fetch (tests). */
+  moodleToken?: MoodleToken;
+  siteFetch?: typeof fetch;
+  /** Called when a site task is new or changed, e.g. to break it down into steps. */
+  onSiteTaskChanged?: (taskId: number) => void;
 }
 
 function isLoopback(ip: string) {
@@ -95,8 +105,27 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
     () => config.timezone,
     now,
   );
+  const moodleToken = opts.moodleToken ?? new MoodleToken(config.moodleUrl, config.moodleTokenPath);
+  const readers = allowedReaders(
+    [
+      moodleReader({
+        site: config.moodleUrl,
+        token: moodleToken,
+        intervalMs: config.moodleSyncMinutes * 60_000,
+        fetchImpl: opts.siteFetch,
+        lowBattery: async () => {
+          const b = await readBattery();
+          return Boolean(b?.onBattery && (b.percent ?? 100) < 30);
+        },
+      }),
+    ],
+    config.sitesAllowed,
+  );
+  const moodleIcalUrl = () => config.moodleIcalUrl || moodleToken.read()?.ical_url || null;
   const scheduler = new Scheduler(
     [
+      moodleIcalConnector({ url: moodleIcalUrl, intervalMs: config.moodlePollMinutes * 60_000, fetchImpl: opts.siteFetch }),
+      ...readers.map((r) => siteConnector(r, { onTaskChanged: (id) => opts.onSiteTaskChanged?.(id) })),
       gmailConnector(googleAuth, {
         intervalMs: config.gmailPollMinutes * 60_000,
         universityDomains: config.universityDomains,
@@ -157,6 +186,14 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
     if (req.method === "GET" && (path === "/app" || path.startsWith("/app/"))) return;
     // Requests proxied by `tailscale serve` also arrive from loopback; they carry forwarding headers.
     const proxied = Boolean(req.headers["x-forwarded-for"] || req.headers["tailscale-user-login"]);
+    // Connecting QMplus: a page on QMplus in Scott's own browser hands the app link to this Mac.
+    if (SITE_HANDOFF_ROUTES.includes(path)) {
+      if (!isLoopback(req.ip) || proxied) return reply.code(403).send({ error: "only from this Mac" });
+      const cors = siteCorsHeaders(req.headers.origin, config.moodleUrl);
+      if (cors) reply.headers(cors);
+      if (req.method === "OPTIONS") return reply.code(204).send();
+      return;
+    }
     if (path.startsWith("/auth/google/") || path === "/pair") {
       if (!isLoopback(req.ip) || proxied) return reply.code(403).send({ error: "only from this Mac" });
       return;
@@ -362,8 +399,11 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
   });
 
   app.post("/sync/moodle", async (_req, reply) => {
-    if (!config.moodleIcalUrl) return reply.code(400).send({ error: "MOODLE_ICAL_URL is not set" });
-    return { synced: await syncMoodle(store, config.moodleIcalUrl) };
+    const url = moodleIcalUrl();
+    if (!url && !moodleToken.exists()) return reply.code(400).send({ error: "QMplus is not connected (no token, no MOODLE_ICAL_URL)" });
+    const synced = url ? await syncMoodle(store, url, opts.siteFetch) : 0;
+    await scheduler.runAll();
+    return { synced, sites: readers.map((r) => ({ id: r.id, ...r.status() })) };
   });
 
   app.get("/alerts", async (req) => {
@@ -452,6 +492,17 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
   registerWebApp(app);
   registerMemoryRoutes(app, { store, llm, embedder, worker: memory, now, tz: () => config.timezone });
   registerBootstrapRoutes(app, { store, runner: bootstrap, googleAuth, port: config.port });
+  registerSiteRoutes(app, {
+    readers,
+    moodleToken,
+    moodleSite: config.moodleUrl,
+    scheduler,
+    fetchImpl: opts.siteFetch,
+    onConnected: () => {
+      store.resolveAlert(`auth:moodle:${now().toISOString().slice(0, 10)}`);
+      bootstrap.poke();
+    },
+  });
 
   /**
    * The always-on part, run every minute: nudges, the evening summary, the best guess at what
@@ -494,15 +545,7 @@ function escapeHtml(s: string) {
 
 // Start the server, the QMplus poller and the account sync when run directly.
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const { app, store, llm, scheduler, alerts, checkGoogleAuth, minuteCheck, bootstrap } = buildServer();
-  if (config.moodleIcalUrl) {
-    const poll = () =>
-      syncMoodle(store, config.moodleIcalUrl)
-        .then((n) => app.log.info(`QMplus: synced ${n} deadlines`))
-        .catch((err) => app.log.error({ err }, "QMplus sync failed"));
-    poll();
-    setInterval(poll, config.moodlePollMinutes * 60_000);
-  }
+  const { app, llm, scheduler, alerts, checkGoogleAuth, minuteCheck, bootstrap } = buildServer();
   app.log.info(`Model provider: ${llm.name}`);
   await app.listen({ port: config.port, host: config.host });
   scheduler.start();

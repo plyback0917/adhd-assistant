@@ -18,6 +18,12 @@ export const config = {
   // Private QMplus (Moodle) calendar export link: Calendar > Export calendar > Get URL address.
   moodleIcalUrl: process.env.MOODLE_ICAL_URL ?? "",
   moodlePollMinutes: Number(process.env.MOODLE_POLL_MINUTES ?? 120),
+  // Reading QMplus itself (assignments, briefs, quizzes, announcements) through the Moodle app API.
+  moodleUrl: (process.env.MOODLE_URL ?? "https://qmplus.qmul.ac.uk").replace(/\/+$/, ""),
+  moodleTokenPath: process.env.MOODLE_TOKEN_PATH ?? "./data/moodle-token.json",
+  moodleSyncMinutes: num(process.env.MOODLE_SYNC_MINUTES, 60),
+  // Sites the assistant may read on Scott's behalf (read-only). Others can be added later.
+  sitesAllowed: list(process.env.SITES_ALLOWED, ["moodle"]),
   // Cheap, fast model for per-event triage; strongest model for the daily plan.
   triageModel: process.env.TRIAGE_MODEL ?? "claude-haiku-5-5",
   planModel: process.env.PLAN_MODEL ?? "claude-opus-5-5",
