@@ -24,6 +24,8 @@ import { updateGuess } from "./activity/infer.js";
 import { isExcluded } from "./activity/privacy.js";
 import { summaryLines } from "./activity/timeline.js";
 import { dayIn } from "./tz.js";
+import { PlanStore } from "./ui/plan.js";
+import { registerUiRoutes, registerWebApp } from "./ui/routes.js";
 
 export interface ServerOptions {
   googleAuth?: GoogleAuth;
@@ -236,11 +238,9 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
     return { ok: true };
   });
 
-  // Repeated clicks share one plan; a fresh plan is written at most every 10 minutes.
-  let planCache: { at: number; plan: Promise<string> } | null = null;
-  app.get("/plan/today", async (req) => {
-    const fresh = (req.query as { fresh?: string }).fresh === "1";
-    if (!fresh && planCache && Date.now() - planCache.at < 10 * 60_000) return { plan: await planCache.plan };
+  const plans = new PlanStore(store.db);
+  /** Writes today's plan with the model and stores it, so the app can show it instantly later. */
+  const writePlan = async (): Promise<string> => {
     const since = new Date(Date.now() - 24 * 3600_000).toISOString();
     const recent = store
       .recentEvents(since, 15)
@@ -286,9 +286,35 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
       attention,
       recentFiles,
     });
+    const text = await plan;
+    plans.save(dayIn(nowDate, tz), text, now());
+    return text;
+  };
+
+  // Repeated clicks share one plan; a fresh plan is written at most every 10 minutes
+  // (a forced refresh may start a new one once the last is a minute old).
+  let planCache: { at: number; plan: Promise<string> } | null = null;
+  let planInFlight = false;
+  const refreshPlan = (force = false): Promise<string> => {
+    const age = planCache ? Date.now() - planCache.at : Infinity;
+    if (planCache && age < 10 * 60_000 && (!force || age < 60_000 || planInFlight)) return planCache.plan;
+    planInFlight = true;
+    const plan = writePlan();
     planCache = { at: Date.now(), plan };
-    plan.catch(() => (planCache = null));
-    return { plan: await plan };
+    plan.then(
+      () => (planInFlight = false),
+      (err) => {
+        planInFlight = false;
+        planCache = null;
+        app.log.error({ err }, "plan failed");
+      },
+    );
+    return plan;
+  };
+
+  app.get("/plan/today", async (req) => {
+    const fresh = (req.query as { fresh?: string }).fresh === "1";
+    return { plan: await refreshPlan(fresh) };
   });
 
   app.post("/sync/moodle", async (_req, reply) => {
@@ -344,6 +370,14 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
     publicUrl: config.publicUrl,
     log: { error: (o, m) => app.log.error(o, m) },
   });
+  registerUiRoutes(app, {
+    store,
+    plans,
+    now,
+    refreshPlan: (force) => void refreshPlan(force).catch(() => {}),
+    planRunning: () => planInFlight,
+  });
+  registerWebApp(app);
 
   /**
    * The always-on part, run every minute: nudges, the evening summary, the best guess at what

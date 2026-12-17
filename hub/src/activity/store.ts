@@ -452,6 +452,10 @@ export class ActivityStore {
     this.db.prepare(`UPDATE guesses SET answer=?, answered_at=? WHERE id=?`).run(answer, iso(at), id);
   }
 
+  unanswerGuess(id: number) {
+    this.db.prepare(`UPDATE guesses SET answer=NULL, answered_at=NULL WHERE id=?`).run(id);
+  }
+
   /** Scott's recent answers, used as examples so the guesses get better over time. */
   answeredGuesses(limit = 6): Guess[] {
     return (

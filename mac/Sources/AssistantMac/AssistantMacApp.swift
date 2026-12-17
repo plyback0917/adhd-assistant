@@ -32,6 +32,13 @@ struct MenuContent: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            Button {
+                MainWindowController.shared.show()
+            } label: {
+                Label("Open Assistant", systemImage: "rectangle.on.rectangle")
+                    .font(.headline)
+            }
+            Divider()
             HStack(spacing: 6) {
                 Circle().fill(engine.isPaused ? Color.secondary : Color.red).frame(width: 8, height: 8)
                 Text(engine.statusLine).font(.headline)

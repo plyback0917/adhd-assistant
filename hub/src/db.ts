@@ -438,6 +438,10 @@ export class Store {
     this.db.prepare(`UPDATE alerts SET seen_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?`).run(id);
   }
 
+  markAlertUnseen(id: number) {
+    this.db.prepare(`UPDATE alerts SET seen_at=NULL WHERE id=?`).run(id);
+  }
+
   markAllAlertsSeen() {
     this.db.prepare(`UPDATE alerts SET seen_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE seen_at IS NULL`).run();
   }

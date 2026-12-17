@@ -328,8 +328,16 @@ export function registerActivityRoutes(app: FastifyInstance, { store, llm, alert
 
   // DELETE /activity?date=2026-12-17 wipes a day; DELETE /activity?minutes=15 forgets the last 15 minutes.
   app.delete("/activity", async (req, reply) => {
-    const q = req.query as { date?: string; minutes?: string };
+    const q = req.query as { date?: string; minutes?: string; from?: string; to?: string };
     const t = now();
+    // DELETE /activity?from=…&to=… forgets one stretch (a row on the Day screen), at most a day long.
+    if (q.from || q.to) {
+      const r = z.object({ from: Iso, to: Iso }).safeParse(q);
+      if (!r.success || Date.parse(r.data.to) <= Date.parse(r.data.from) || Date.parse(r.data.to) - Date.parse(r.data.from) > 86400_000) {
+        return bad(reply, "from and to must be times less than a day apart");
+      }
+      return { deleted: a.deleteRange(new Date(r.data.from).toISOString(), new Date(r.data.to).toISOString(), t) };
+    }
     if (q.minutes) {
       const m = Number(q.minutes);
       if (!Number.isInteger(m) || m < 1 || m > 24 * 60) return bad(reply, "minutes must be 1-1440");

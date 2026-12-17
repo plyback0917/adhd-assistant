@@ -1,11 +1,17 @@
 // Service worker for the phone: opens the app while the Mac is asleep, and shows Lock Screen
 // notifications sent by the hub. Bump VERSION when files in SHELL change.
-const VERSION = "v1";
+const VERSION = "v2";
 const SHELL_CACHE = `shell-${VERSION}`;
 const DATA_CACHE = "data-v1";
 const SHELL = [
   "/app/",
   "/app/manifest.webmanifest",
+  "/app/app.js",
+  "/app/util.js",
+  "/app/styles.css",
+  "/app/screens/now.js",
+  "/app/screens/day.js",
+  "/app/screens/privacy.js",
   "/app/icons/icon-192.png",
   "/app/phone/index.js",
   "/app/phone/outbox.js",

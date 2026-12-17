@@ -104,8 +104,10 @@ describe("pairing", () => {
 
   it("serves the web app's files without a token", async () => {
     const { app } = setup();
-    // No static files in this test server, so a 404 (not 401) shows the hook let it through.
-    expect((await app.inject({ method: "GET", url: "/app/sw.js" })).statusCode).toBe(404);
+    const res = await app.inject({ method: "GET", url: "/app/sw.js" });
+    expect(res.statusCode).toBe(200);
+    // The service worker must never be cached, or phones keep running an old one.
+    expect(res.headers["cache-control"]).toContain("no-cache");
   });
 });
 
