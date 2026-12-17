@@ -89,7 +89,9 @@ export function buildToday(deps: UiDeps, skip: ReadonlySet<number> = new Set()) 
       focusId = fromPlan.task_id;
       focusWhy = "plan";
     } else {
-      const due = [...open.values()].filter((x) => x.due_at).sort((x, y) => Date.parse(x.due_at!) - Date.parse(y.due_at!))[0];
+      // Deadlines more than a week gone are probably stale (old imports), so they never become the focus.
+      const staleBefore = t.getTime() - 7 * 86400_000;
+      const due = [...open.values()].filter((x) => x.due_at && Date.parse(x.due_at) >= staleBefore).sort((x, y) => Date.parse(x.due_at!) - Date.parse(y.due_at!))[0];
       if (due) {
         focusId = due.id;
         focusWhy = "due";

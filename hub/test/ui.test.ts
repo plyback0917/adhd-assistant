@@ -102,6 +102,14 @@ describe("/today", () => {
     expect(planCalls).toBe(1);
   });
 
+  it("never picks a long-past deadline as the focus", async () => {
+    const { app, store } = buildServer(openDb(":memory:"), fakeLlm, { now: () => NOW });
+    store.upsertTask({ title: "Old thing", due_at: "2024-03-01T12:00:00Z", source: "test", source_ref: "old" });
+    const soon = store.upsertTask({ title: "Soon", due_at: "2026-12-18T12:00:00Z", source: "test", source_ref: "soon" });
+    const res = (await app.inject({ method: "GET", url: "/today", headers: auth })).json();
+    expect(res.focus.id).toBe(soon);
+  });
+
   it("needs the token", async () => {
     const { app } = buildServer(openDb(":memory:"), fakeLlm, { now: () => NOW });
     expect((await app.inject({ method: "GET", url: "/today" })).statusCode).toBe(401);
