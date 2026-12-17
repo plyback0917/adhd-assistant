@@ -1,3 +1,4 @@
+import net from "node:net";
 import { timingSafeEqual } from "node:crypto";
 import Fastify from "fastify";
 import { z } from "zod";
@@ -415,6 +416,9 @@ function escapeHtml(s: string) {
 
 // Start the server, the QMplus poller and the account sync when run directly.
 if (import.meta.url === `file://${process.argv[1]}`) {
+  // Node gives each address only 250 ms to connect before trying the next; some networks
+  // (and QMplus) need longer, so every request would time out.
+  net.setDefaultAutoSelectFamilyAttemptTimeout(2000);
   const { app, llm, scheduler, alerts, checkGoogleAuth, minuteCheck, bootstrap } = buildServer();
   app.log.info(`Model provider: ${llm.name}`);
   await app.listen({ port: config.port, host: config.host });
