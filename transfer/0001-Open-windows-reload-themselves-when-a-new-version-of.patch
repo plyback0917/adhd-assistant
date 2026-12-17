@@ -1,0 +1,84 @@
+From 029aed630745ea0b5922d535b7fc9921b2ad4a63 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 17 Dec 2026 08:03:49 +0000
+Subject: [PATCH] Open windows reload themselves when a new version of the app
+ is installed
+
+/today carries app_version (taken from the web files when the hub starts); the page reloads
+when it changes, unless an undo is open or a box is being typed in. Fixes the Mac window
+showing the old design after an update, since closing it only hides it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Qu6qi37fkqpsMzpwi7Smg7
+---
+ hub/src/ui/routes.ts | 29 +++++++++++++++++++++++++++++
+ hub/web/app.js       |  6 ++++++
+ 2 files changed, 35 insertions(+)
+
+diff --git a/hub/src/ui/routes.ts b/hub/src/ui/routes.ts
+index 07de8a2..38c60c2 100644
+--- a/hub/src/ui/routes.ts
++++ b/hub/src/ui/routes.ts
+@@ -29,6 +29,34 @@ export interface UiDeps {
+   planRunning: () => boolean;
+ }
+ 
++/**
++ * A fingerprint of the web app's files, taken once when the hub starts (an install restarts it).
++ * Open windows compare it on each poll and reload themselves when it changes.
++ */
++let webVersion: string | null = null;
++export function appVersion(root = fileURLToPath(new URL("../../web/", import.meta.url))): string {
++  if (webVersion) return webVersion;
++  let latest = 0;
++  let count = 0;
++  const walk = (dir: string) => {
++    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
++      const p = `${dir}/${e.name}`;
++      if (e.isDirectory()) walk(p);
++      else {
++        count++;
++        latest = Math.max(latest, fs.statSync(p).mtimeMs);
++      }
++    }
++  };
++  try {
++    walk(root.replace(/\/$/, ""));
++  } catch {
++    // no web folder (tests): any constant will do
++  }
++  webVersion = `${Math.round(latest)}-${count}`;
++  return webVersion;
++}
++
+ /** Alert kinds the app shows elsewhere (questions) or that are only for notifications. */
+ const HIDDEN_ALERT_KINDS = new Set(["guess", "leave", "checkin"]);
+ const minutesBetween = (a: string | number, b: string | number) => Math.max(0, Math.round((Date.parse(String(b)) - Date.parse(String(a))) / 60_000));
+@@ -160,6 +188,7 @@ export function buildToday(deps: UiDeps, skip: ReadonlySet<number> = new Set())
+ 
+   return {
+     now: t.toISOString(),
++    app_version: appVersion(),
+     day,
+     timezone: tz,
+     capture: captureState(store, t),
+diff --git a/hub/web/app.js b/hub/web/app.js
+index 215564f..d10e486 100644
+--- a/hub/web/app.js
++++ b/hub/web/app.js
+@@ -99,6 +99,12 @@ export function refresh() {
+         (d) => d.local && Date.now() - Date.parse(d.at) < 60_000 && !(today.done_today ?? []).some((x) => x.title === d.title && x.task_id === d.task_id),
+       );
+       if (local.length) today.done_today = [...(today.done_today ?? []), ...local];
++      // A new version was installed on the Mac: load it, unless an undo is still open or a box is being typed in.
++      if (store.appVersion && today.app_version && today.app_version !== store.appVersion) {
++        const typing = document.activeElement?.closest?.("input, textarea, select");
++        if (!pending && !typing) return location.reload();
++      }
++      store.appVersion ??= today.app_version;
+       store.today = today;
+       store.error = null;
+       // The first-launch sweep (another part of the hub) may not exist yet; ignore it if so.
+-- 
+2.43.0
+
