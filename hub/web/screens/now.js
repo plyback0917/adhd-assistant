@@ -1,3 +1,4 @@
+import { inMacApp, pendingBlock, start as startSetup } from "../setup.js";
 import { cap, catColor, catLabel, dueText, dur, esc, hm, longDay, sureness } from "../util.js";
 
 // The first screen: one focus, the time until the next thing, one question, and what needs a look.
@@ -8,11 +9,14 @@ export function render(store) {
   const t = store.today;
   const h = store.hidden;
   const questions = t.questions.filter((q) => !h.questions.has(q.id));
-  const alerts = t.alerts.items.filter((a) => !h.alerts.has(a.id));
+  // A sign-in that needs redoing gets its own card, so its alert isn't listed twice.
+  const reconnecting = store.setup?.items?.some((i) => i.state === "reconnect");
+  const alerts = t.alerts.items.filter((a) => !h.alerts.has(a.id) && !(reconnecting && a.kind === "auth"));
   return `
   <div class="grid">
     <div class="col">
       <div class="row base"><div class="clock">${hm(t.now)}</div><div class="muted" style="font-size:15px">${longDay(t.now)}</div></div>
+      ${reconnectCard(store.setup)}
       ${bootstrapCard(store.bootstrap)}
       ${focusCard(t, h)}
       ${nextCard(t)}
@@ -223,6 +227,23 @@ function dayCard(d) {
   </section>`;
 }
 
+/** A sign-in that stopped working: one card, one button. It replaces the alert for it. */
+function reconnectCard(s) {
+  const it = s?.items?.find((i) => i.state === "reconnect");
+  if (!it) return "";
+  const why =
+    it.id === "google"
+      ? "Google signs this app out every 7 days while it's in testing. One click brings it back."
+      : it.detail;
+  const here = inMacApp() || ["127.0.0.1", "localhost"].includes(location.hostname);
+  return `<section class="card ask" aria-label="Reconnect">
+    <div><div class="eyebrow">Needs you</div><h2 style="margin-top:4px">${esc(it.action?.label || `Reconnect ${it.label}`)}</h2></div>
+    <p class="muted" style="margin:0">${esc(why)}</p>
+    ${pendingBlock(it.id)}
+    ${here && it.action ? `<div><button class="btn primary" type="button" data-action="setup-start" data-id="${esc(it.id)}" data-key="reconnect">${esc(it.action.label)}</button></div>` : `<p class="muted small" style="margin:0">Open the assistant on your Mac to reconnect.</p>`}
+  </section>`;
+}
+
 function bootstrapCard(b) {
   if (!b || !["running", "paused"].includes(b.state)) return "";
   const sources = (b.sources ?? []).slice(0, 6);
@@ -247,6 +268,9 @@ export function onAction(action, el, ctx) {
   const { store, api } = ctx;
   const id = Number(el.dataset.id);
   switch (action) {
+    case "setup-start":
+      startSetup(el.dataset.id).then(() => ctx.refresh()).catch(ctx.reportError);
+      return true;
     case "task-done": {
       const title = findTitle(store.today, id);
       ctx.act({

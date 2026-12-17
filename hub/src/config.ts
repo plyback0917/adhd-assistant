@@ -1,4 +1,5 @@
 import { localTimezone } from "./tz.js";
+import { envOrLocal } from "./setup/local-config.js";
 
 const num = (v: string | undefined, d: number) => (v === undefined || v === "" ? d : Number(v));
 const list = (v: string | undefined, d: string[]) =>
@@ -39,6 +40,8 @@ export const config = {
   // Google (read-only Gmail, Calendar, Drive metadata). Desktop OAuth client from Google Cloud.
   googleClientId: process.env.GOOGLE_CLIENT_ID ?? "",
   googleClientSecret: process.env.GOOGLE_CLIENT_SECRET ?? "",
+  // While the Google Cloud app is in "Testing", Google signs it out after 7 days; 0 once published.
+  googleSignInDays: num(process.env.GOOGLE_SIGNIN_DAYS, 7),
   googleTokenPath: process.env.GOOGLE_TOKEN_PATH ?? "./data/google-token.json",
   gmailPollMinutes: num(process.env.GMAIL_POLL_MINUTES, 5),
   calendarPollMinutes: num(process.env.CALENDAR_POLL_MINUTES, 10),
@@ -109,17 +112,28 @@ export const config = {
   breakdownDayEnd: num(process.env.BREAKDOWN_DAY_END, 21),
   breakdownHighFocus: (process.env.BREAKDOWN_HIGH_FOCUS ?? "10-13").split("-").map(Number) as [number, number],
   alertNotify: (process.env.ALERT_NOTIFY ?? "osascript") as "osascript" | "none",
-  // iPhone app. PUBLIC_URL is the Tailscale address the phone opens (set by scripts/setup-phone.sh).
-  publicUrl: process.env.PUBLIC_URL ?? "",
-  // Web Push keys for Lock Screen notifications (scripts/setup-phone.sh generates them).
-  vapidPublicKey: process.env.VAPID_PUBLIC_KEY ?? "",
-  vapidPrivateKey: process.env.VAPID_PRIVATE_KEY ?? "",
+  // iPhone app. PUBLIC_URL is the Tailscale address the phone opens. Set by Connections > iPhone
+  // (saved in data/setup.json) or by hand in hub/.env.
+  get publicUrl() {
+    return envOrLocal(process.env.PUBLIC_URL, "publicUrl");
+  },
+  // Web Push keys for Lock Screen notifications (made automatically when the iPhone is connected).
+  get vapidPublicKey() {
+    return envOrLocal(process.env.VAPID_PUBLIC_KEY, "vapidPublicKey");
+  },
+  get vapidPrivateKey() {
+    return envOrLocal(process.env.VAPID_PRIVATE_KEY, "vapidPrivateKey");
+  },
   // Apple needs a real https: or mailto: address here; the Tailscale URL works.
-  vapidSubject: process.env.VAPID_SUBJECT ?? process.env.PUBLIC_URL ?? "",
+  get vapidSubject() {
+    return process.env.VAPID_SUBJECT || this.publicUrl;
+  },
   // Alert kinds sent to the phone; unset for the defaults (not nudges or guesses, which are about the Mac).
   pushKinds: list(process.env.PUSH_KINDS, []),
   // full: show the text on the Lock Screen; title: title only; generic: "Something needs you".
   pushDetail: (process.env.PUSH_DETAIL ?? "full") as "full" | "title" | "generic",
   // If set, phone requests that come through Tailscale must be from this Tailscale login.
-  tailscaleLogin: process.env.TAILSCALE_LOGIN ?? "",
+  get tailscaleLogin() {
+    return envOrLocal(process.env.TAILSCALE_LOGIN, "tailscaleLogin");
+  },
 };

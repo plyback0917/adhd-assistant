@@ -46,3 +46,4 @@
 .ph-banner { background: #FFF6E8; color: var(--ph-soon); border-radius: 10px; padding: 8px 12px; font-size: 14px; margin: 0 0 12px; }
 details { margin: 8px 0; } summary { color: var(--ph-link); }
 code { font-size: 13px; word-break: break-all; }
+.ph-link { background: none; border: 0; color: var(--ph-link); font: inherit; padding: 8px 0; margin-top: 8px; }

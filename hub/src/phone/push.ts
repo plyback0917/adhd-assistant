@@ -111,8 +111,10 @@ export async function sendToAll(phone: PhoneStore, sender: PushSender, payload: 
 }
 
 /** A Notifier that sends chosen alert kinds to the phone, sharing the Mac's rate limit and quiet hours. */
-export function pushNotifier(phone: PhoneStore, sender: PushSender | null, opts: PushOptions): Notifier {
+export function pushNotifier(phone: PhoneStore, source: PushSender | null | { current: () => PushSender | null }, opts: PushOptions): Notifier {
+  // { current } lets the keys appear later (made when the iPhone is connected) without a restart.
   return async (title, body, meta) => {
+    const sender = source && typeof source === "object" ? source.current() : source;
     if (!sender) return;
     if (meta?.kind && !opts.kinds.includes(meta.kind)) return;
     await sendToAll(phone, sender, buildPayload(title, body, meta, opts.detail), (opts.now ?? (() => new Date()))(), opts.log);

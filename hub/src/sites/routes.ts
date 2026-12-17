@@ -41,6 +41,23 @@ export function registerSiteRoutes(
   });
 
   const TokenBody = z.object({ url: z.string().min(10).max(4000) });
+  /** Checks a "moodlemobile://token=…" link, tests the token on the site and keeps it. */
+  const finish = async (url: string): Promise<{ connected: true; name: string | null }> => {
+    const token = d.moodleToken.decode(url);
+    let info: { userid: number; fullname?: string };
+    try {
+      info = await new MoodleClient({ site: d.moodleSite, token, fetchImpl: d.fetchImpl, maxCalls: 1 }).call<{ userid: number; fullname?: string }>(
+        "core_webservice_get_site_info",
+      );
+    } catch (err) {
+      throw new Error(`QMplus refused the token: ${(err as Error).message}`);
+    }
+    d.moodleToken.save({ token, site: d.moodleSite, userid: info.userid, obtained_at: new Date().toISOString() });
+    d.onConnected?.();
+    void d.scheduler.runAll();
+    return { connected: true, name: info.fullname ?? null };
+  };
+
   app.post("/sites/moodle/token", async (req, reply) => {
     const isForm = String(req.headers["content-type"] ?? "").startsWith("application/x-www-form-urlencoded");
     const page = (title: string, text: string) =>
@@ -57,25 +74,24 @@ export function registerSiteRoutes(
     }
     const parsed = TokenBody.safeParse(body);
     if (!parsed.success) return reply.code(400).send({ error: "send {url: 'moodlemobile://token=…'}" });
-    let token: string;
     try {
-      token = d.moodleToken.decode(parsed.data.url);
+      const r = await finish(parsed.data.url);
+      if (isForm) return page("QMplus connected", "The assistant will now read your courses about once an hour. You can close this tab.");
+      return r;
     } catch (err) {
       if (isForm) return page("QMplus not connected", (err as Error).message);
       return reply.code(400).send({ error: (err as Error).message });
     }
+  });
+
+  // The Mac app's own sign-in window catches the app link and hands it over here (hub token).
+  app.post("/setup/moodle/finish", async (req, reply) => {
+    const parsed = TokenBody.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: "send {url: 'moodlemobile://token=…'}" });
     try {
-      const info = await new MoodleClient({ site: d.moodleSite, token, fetchImpl: d.fetchImpl, maxCalls: 1 }).call<{ userid: number; fullname?: string }>(
-        "core_webservice_get_site_info",
-      );
-      d.moodleToken.save({ token, site: d.moodleSite, userid: info.userid, obtained_at: new Date().toISOString() });
-      d.onConnected?.();
-      void d.scheduler.runAll();
-      if (isForm) return page("QMplus connected", "The assistant will now read your courses about once an hour. You can close this tab.");
-      return { connected: true, name: info.fullname ?? null };
+      return await finish(parsed.data.url);
     } catch (err) {
-      if (isForm) return page("QMplus not connected", `QMplus refused the token: ${(err as Error).message}`);
-      return reply.code(400).send({ error: `QMplus refused the token: ${(err as Error).message}` });
+      return reply.code(400).send({ error: (err as Error).message });
     }
   });
 

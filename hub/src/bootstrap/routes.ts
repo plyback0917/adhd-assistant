@@ -9,7 +9,7 @@ const KINDS = ["person", "commitment", "course", "deadline", "routine", "place",
  * The sweep's progress for the "Getting to know you" card, and what it found. Every route is a
  * cheap SQLite read (no model), so the app can poll it.
  */
-export function registerBootstrapRoutes(app: FastifyInstance, d: { store: Store; runner: BootstrapRunner; googleAuth: GoogleAuth; port: number }) {
+export function registerBootstrapRoutes(app: FastifyInstance, d: { store: Store; runner: BootstrapRunner; googleAuth: GoogleAuth; moodleConnected?: () => boolean }) {
   app.get("/bootstrap/status", async () => d.runner.status());
 
   app.post("/bootstrap/pause", async () => {
@@ -59,12 +59,16 @@ export function registerBootstrapRoutes(app: FastifyInstance, d: { store: Store;
     return rows.map((r) => {
       const a = JSON.parse(r.attrs) as { connect: string; category: string; gives: string | null; signals: string[] };
       let state: "connected" | "available" | "planned" | "noted" = "noted";
-      let action: { label: string; url: string } | null = null;
+      // setup_id: the app's Connect button runs POST /setup/<setup_id>/start.
+      let action: { label: string; setup_id: string } | null = null;
       if (a.connect === "google") {
         state = google === "connected" && !missing.length ? "connected" : "available";
-        if (state === "available") action = { label: google === "connected" ? "Add Contacts and Tasks" : "Connect Google", url: `http://127.0.0.1:${d.port}/auth/google/start` };
+        if (state === "available") action = { label: google === "connected" ? "Add Contacts and Tasks" : "Connect Google", setup_id: "google" };
       } else if (a.connect === "local") state = "connected";
-      else if (r.key === "qmplus") state = "connected";
+      else if (r.key === "qmplus") {
+        state = d.moodleConnected?.() ? "connected" : "available";
+        if (state === "available") action = { label: "Connect QMplus", setup_id: "moodle" };
+      }
       else if (a.connect === "oauth" || a.connect === "browser" || a.connect === "ical") state = "planned";
       return { id: r.key, name: r.title, detail: r.detail, category: a.category, how: a.connect, gives: a.gives, found_in: a.signals, confidence: r.confidence, state, action };
     });

@@ -62,17 +62,34 @@ Endpoints (all need `Authorization: Bearer $HUB_TOKEN` except `/health`):
 | POST | `/capture/pause` `{minutes}` or `{until:"tomorrow"}` / `/capture/resume` / GET `/capture/state` | Pause everything |
 | DELETE | `/activity?date=` or `/activity?minutes=15` | Forget a day, or the last N minutes |
 
+## Connecting accounts (no terminal)
+
+The first time the Mac window opens it walks through a few steps, one button each, and the
+**Connections** tab keeps one button per account afterwards. The web app asks the hub
+(`GET /setup/status`, `POST /setup/:id/start`) and follows the answer: open a sign-in page in the
+browser (Google), ask the Mac app (QMplus sign-in window that catches Moodle's
+`moodlemobile://token=…` link, System Settings privacy panes, opening Tailscale), or show a QR code
+(iPhone). When a sign-in expires, Now shows one "Reconnect" card and an alert opens Connections.
+
+| Method | Path | What |
+|---|---|---|
+| GET | `/setup/status` | Every connection, its state and next step (phones may read) |
+| POST | `/setup/:id/start` | `google`, `moodle`, `tailscale`, `phone`: what to do next |
+| POST | `/setup/moodle/finish` `{url}` | The Mac app hands over the QMplus app link |
+| POST | `/setup/permissions/report` `{accessibility}` | The Mac app's own permission state |
+| POST | `/setup/:id/disconnect` / `/setup/onboarded` | Sign out of Google or QMplus / first-run done |
+
 ## iPhone (Home Screen web app)
 
 The phone uses the same web app as the Mac window, served by the hub at `/app/` and reached
 privately over [Tailscale](https://tailscale.com). No App Store or Xcode needed.
 
-1. On the Mac: install Tailscale (`brew install --cask tailscale-app`), sign in, then run
-   `scripts/setup-phone.sh`. It turns on `tailscale serve` (HTTPS on your tailnet only), adds
-   `PUBLIC_URL` and Web Push keys to `hub/.env`, restarts the hub and opens the pairing page.
-2. On the iPhone: install Tailscale and sign in with the same account. Open the printed
-   `https://<mac>.<tailnet>.ts.net/app/` in Safari, Share > Add to Home Screen, open it from the
-   Home Screen and type the code from <http://127.0.0.1:8787/pair>.
+1. On the Mac: open the Assistant window, go to **Connections**. Tap **Get Tailscale** if it isn't
+   installed, sign in, then **Turn on** (the hub runs `tailscale serve` and saves the phone address
+   and Web Push keys in `hub/data/setup.json`; `scripts/setup-phone.sh` still works too).
+2. Tap **Show code** under iPhone and point the iPhone's camera at the QR code (Tailscale on, same
+   account). In Safari tap Share > Add to Home Screen and open it from the Home Screen: it pairs by
+   itself.
 3. In the app's Setup tab: turn on notifications, and location if you want it.
 
 What it does: quick notes and "remind me ..." (keyboard dictation, or the Quick capture shortcut on

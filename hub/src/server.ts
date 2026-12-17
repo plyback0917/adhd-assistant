@@ -44,6 +44,9 @@ import { registerBootstrapRoutes } from "./bootstrap/routes.js";
 import type { MemorySink } from "./bootstrap/sink.js";
 import type { Job } from "./bootstrap/job.js";
 import type { MacEnv } from "./bootstrap/sources/mac/env.js";
+import { Tailscale } from "./setup/tailscale.js";
+import { googleExpiry, registerSetupRoutes } from "./setup/routes.js";
+import type { PermState } from "./setup/permissions.js";
 
 export interface ServerOptions {
   googleAuth?: GoogleAuth;
@@ -62,6 +65,10 @@ export interface ServerOptions {
   siteFetch?: typeof fetch;
   /** Called when a site task is new or changed, e.g. to break it down into steps. */
   onSiteTaskChanged?: (taskId: number) => void;
+  /** Tailscale and permission probes (tests). */
+  tailscale?: Tailscale;
+  fullDisk?: () => PermState;
+  screenpipe?: () => Promise<{ running: boolean; screen: PermState; mic: PermState }>;
 }
 
 function isLoopback(ip: string) {
@@ -88,18 +95,23 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
       clientSecret: config.googleClientSecret,
       tokenPath: config.googleTokenPath,
     });
-  const pushSender =
-    opts.pushSender !== undefined
-      ? opts.pushSender
-      : config.vapidPublicKey && config.vapidPrivateKey && config.vapidSubject
-        ? webPushSender({ publicKey: config.vapidPublicKey, privateKey: config.vapidPrivateKey, subject: config.vapidSubject })
-        : null;
+  // Built when the keys exist; they can appear later, when the iPhone is connected from the app.
+  let builtSender: { key: string; sender: PushSender } | null = null;
+  const currentSender = (): PushSender | null => {
+    if (opts.pushSender !== undefined) return opts.pushSender;
+    if (!(config.vapidPublicKey && config.vapidPrivateKey && config.vapidSubject)) return null;
+    const key = `${config.vapidPublicKey}|${config.vapidSubject}`;
+    if (builtSender?.key !== key) {
+      builtSender = { key, sender: webPushSender({ publicKey: config.vapidPublicKey, privateKey: config.vapidPrivateKey, subject: config.vapidSubject }) };
+    }
+    return builtSender.sender;
+  };
   // Each alert goes to the Mac (notification centre) and, for the kinds that matter away from it, the phone.
   const alerts = new Alerts(
     store,
     allNotifiers(
       opts.notifier ?? (config.alertNotify === "osascript" ? osascriptNotifier : noNotifier),
-      pushNotifier(store.phone, pushSender, {
+      pushNotifier(store.phone, { current: currentSender }, {
         kinds: config.pushKinds.length ? config.pushKinds : DEFAULT_PUSH_KINDS,
         detail: config.pushDetail,
         now,
@@ -160,8 +172,8 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
         kind: "auth",
         severity: "high",
         title: "Reconnect Google",
-        body: "Google sign-in expired, so mail and calendar are not being checked. Open the assistant menu to reconnect.",
-        url: `http://127.0.0.1:${config.port}/auth/google/start`,
+        body: "Google signed the assistant out, so mail and calendar aren't being checked. One click in Connections brings it back.",
+        url: "/app/#connections",
         dedupe_key: `auth:google:${now().toISOString().slice(0, 10)}`,
       });
     } else if (googleAuth.status() === "connected" && googleAuth.missingScopes().length) {
@@ -171,8 +183,20 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
         severity: "normal",
         title: "One more Google sign-in adds Contacts and Tasks",
         body: "So the assistant knows who people are and what's on your Google Tasks. Same account, read-only.",
-        url: `http://127.0.0.1:${config.port}/auth/google/start`,
+        url: "/app/#connections",
         dedupe_key: `auth:google:scopes:${googleAuth.missingScopes().join(",").length}`,
+      });
+    }
+    // While the Google app is in testing, Google signs it out after 7 days: say so a day ahead.
+    const expires = googleAuth.status() === "connected" ? googleExpiry(googleAuth, config.googleSignInDays) : null;
+    if (expires && expires.getTime() - now().getTime() < 24 * 3600_000) {
+      alerts.raise({
+        kind: "auth",
+        severity: "normal",
+        title: "Google signs out tomorrow",
+        body: "Reconnect now (one click in Connections) so mail and calendar keep coming in.",
+        url: "/app/#connections",
+        dedupe_key: `auth:google:expiry:${googleAuth.savedAt()?.toISOString()}`,
       });
     }
   };
@@ -229,7 +253,7 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
   const redirectUri = () => `http://127.0.0.1:${config.port}/auth/google/callback`;
   const page = (title: string, text: string) =>
     `<!doctype html><meta charset="utf-8"><title>${title}</title>` +
-    `<body style="font:16px -apple-system,sans-serif;max-width:32em;margin:4em auto;line-height:1.5">` +
+    `<body style="font:16px -apple-system,sans-serif;max-width:32em;margin:4em auto;line-height:1.5;background:#FAF9F6;color:#1D1D1F">` +
     `<h2>${title}</h2><p>${text}</p></body>`;
 
   app.get("/auth/google/start", async (_req, reply) => {
@@ -260,7 +284,7 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
       .send(
         page(
           "Google connected",
-          "The assistant can now read your Gmail, Calendar, Drive file list, Contacts and Tasks (read-only). It's getting to know you in the background. You can close this tab.",
+          "The assistant can now read your Gmail, Calendar, Drive file list, Contacts and Tasks (read-only). Close this tab and go back to the assistant; it has already noticed.",
         ),
       );
   });
@@ -500,8 +524,15 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
     alerts,
     now,
     timezone: () => config.timezone,
-    push: { sender: pushSender, publicKey: config.vapidPublicKey },
-    publicUrl: config.publicUrl,
+    push: {
+      get sender() {
+        return currentSender();
+      },
+      get publicKey() {
+        return config.vapidPublicKey;
+      },
+    },
+    publicUrl: () => config.publicUrl,
     log: { error: (o, m) => app.log.error(o, m) },
   });
   registerUiRoutes(app, {
@@ -515,7 +546,26 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
   registerBreakdownRoutes(app, { engine: breakdowns });
   registerWebApp(app);
   registerMemoryRoutes(app, { store, llm, embedder, worker: memory, now, tz: () => config.timezone });
-  registerBootstrapRoutes(app, { store, runner: bootstrap, googleAuth, port: config.port });
+  const moodleReaderFor = readers.find((r) => r.id === "moodle");
+  registerBootstrapRoutes(app, { store, runner: bootstrap, googleAuth, moodleConnected: () => Boolean(moodleReaderFor?.connected()) });
+  registerSetupRoutes(app, {
+    store,
+    googleAuth,
+    googleSignInDays: config.googleSignInDays,
+    moodle: {
+      token: moodleToken,
+      enabled: Boolean(moodleReaderFor),
+      needsReconnect: () => Boolean(moodleReaderFor?.status().needs_reconnect),
+      label: moodleReaderFor?.label ?? "QMplus",
+      site: config.moodleUrl,
+    },
+    tailscale: opts.tailscale ?? new Tailscale({ port: config.port }),
+    port: config.port,
+    publicUrl: () => config.publicUrl,
+    now,
+    fullDisk: opts.fullDisk,
+    screenpipe: opts.screenpipe,
+  });
   registerSiteRoutes(app, {
     readers,
     moodleToken,

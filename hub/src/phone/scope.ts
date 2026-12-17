@@ -22,6 +22,8 @@ const APP_ROUTES: Array<[string, RegExp]> = [
   // First-launch learning progress
   ["GET", /^\/bootstrap\/status$/],
   ["POST", /^\/bootstrap\/(pause|resume|restart)$/],
+  // What's connected (reading only: connecting happens on the Mac)
+  ["GET", /^\/setup\/status$/],
   // Pause and privacy
   ["GET", /^\/capture\/state$/],
   ["POST", /^\/capture\/(pause|resume)$/],
