@@ -12,6 +12,10 @@ import { gmailConnector } from "./connectors/google/gmail.js";
 import { calendarConnector } from "./connectors/google/calendar.js";
 import { driveConnector } from "./connectors/google/drive.js";
 import { Alerts, type Notifier, noNotifier, osascriptNotifier } from "./sync/alerts.js";
+import { DEFAULT_PUSH_KINDS, type PushSender, allNotifiers, pushNotifier, webPushSender } from "./phone/push.js";
+import { registerPhoneRoutes, setRequestDevice } from "./phone/routes.js";
+import { appAllowed, shortcutAllowed } from "./phone/scope.js";
+import { checkReminders } from "./phone/reminders.js";
 import { Scheduler } from "./sync/scheduler.js";
 import { drainMailTriage } from "./sync/triage-worker.js";
 import { registerActivityRoutes } from "./activity/routes.js";
@@ -26,6 +30,8 @@ import { registerUiRoutes, registerWebApp } from "./ui/routes.js";
 export interface ServerOptions {
   googleAuth?: GoogleAuth;
   notifier?: Notifier;
+  /** Web Push sender for the iPhone; tests pass a fake. Defaults to web-push when VAPID keys are set. */
+  pushSender?: PushSender | null;
   now?: () => Date;
 }
 
@@ -40,8 +46,6 @@ function tokenIs(header: string | undefined, token: string): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-/** Routes the iPhone's token may use: report what happens and pause capture, never read anything. */
-const PHONE_ROUTES = ["/phone/events", "/location", "/capture/pause", "/capture/resume", "/capture/state"];
 
 export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm(), opts: ServerOptions = {}) {
   const app = Fastify({ logger: true });
@@ -53,9 +57,24 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
       clientSecret: config.googleClientSecret,
       tokenPath: config.googleTokenPath,
     });
+  const pushSender =
+    opts.pushSender !== undefined
+      ? opts.pushSender
+      : config.vapidPublicKey && config.vapidPrivateKey && config.vapidSubject
+        ? webPushSender({ publicKey: config.vapidPublicKey, privateKey: config.vapidPrivateKey, subject: config.vapidSubject })
+        : null;
+  // Each alert goes to the Mac (notification centre) and, for the kinds that matter away from it, the phone.
   const alerts = new Alerts(
     store,
-    opts.notifier ?? (config.alertNotify === "osascript" ? osascriptNotifier : noNotifier),
+    allNotifiers(
+      opts.notifier ?? (config.alertNotify === "osascript" ? osascriptNotifier : noNotifier),
+      pushNotifier(store.phone, pushSender, {
+        kinds: config.pushKinds.length ? config.pushKinds : DEFAULT_PUSH_KINDS,
+        detail: config.pushDetail,
+        now,
+        log: (m, extra) => app.log.warn(extra ?? {}, m),
+      }),
+    ),
     () => config.timezone,
     now,
   );
@@ -87,22 +106,37 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
     }
   };
 
-  // Every route needs the shared token, so only your own devices can talk to the hub.
-  // Google sign-in pages are opened in a browser (which can't send the token), so they
-  // are allowed without it, but only from this Mac itself.
+  // Every route needs a token, so only your own devices can talk to the hub:
+  //  - HUB_TOKEN (the Mac) can do everything;
+  //  - a paired phone's token can see its day, tick things off, capture and pause (phone/scope.ts);
+  //  - PHONE_TOKEN (Shortcuts automations) can only report and capture, never read.
+  // Google sign-in and the phone pairing code are opened in a browser on the Mac (which can't send
+  // a token), so they are allowed without one, but only from this Mac itself.
+  // The web app's files under /app/ hold no data, so they load without a token too.
   app.addHook("onRequest", async (req, reply) => {
-    if (req.url === "/health") return;
-    // The web app's files hold no data (it fetches everything with the token), so a browser can load them.
-    if (req.method === "GET" && (req.url === "/app" || req.url.startsWith("/app/"))) return;
-    if (req.url.startsWith("/auth/google/")) {
-      // Requests proxied by `tailscale serve` also arrive from loopback; they carry forwarding headers.
-      const proxied = req.headers["x-forwarded-for"] || req.headers["tailscale-user-login"];
+    const path = req.url.split("?")[0];
+    if (path === "/health" || path === "/pair/claim") return;
+    if (req.method === "GET" && (path === "/app" || path.startsWith("/app/"))) return;
+    // Requests proxied by `tailscale serve` also arrive from loopback; they carry forwarding headers.
+    const proxied = Boolean(req.headers["x-forwarded-for"] || req.headers["tailscale-user-login"]);
+    if (path.startsWith("/auth/google/") || path === "/pair") {
       if (!isLoopback(req.ip) || proxied) return reply.code(403).send({ error: "only from this Mac" });
       return;
     }
-    if (tokenIs(req.headers.authorization, config.hubToken)) return;
-    const path = req.url.split("?")[0];
-    if (tokenIs(req.headers.authorization, config.phoneToken) && PHONE_ROUTES.includes(path)) return;
+    const auth = req.headers.authorization;
+    if (tokenIs(auth, config.hubToken)) return;
+    if (tokenIs(auth, config.phoneToken) && shortcutAllowed(req.method, req.url)) return;
+    const bearer = auth?.startsWith("Bearer ") ? auth.slice(7) : "";
+    const device = bearer ? store.phone.deviceForToken(bearer, now()) : null;
+    if (device) {
+      const login = req.headers["tailscale-user-login"];
+      if (config.tailscaleLogin && login && login !== config.tailscaleLogin) {
+        return reply.code(403).send({ error: "wrong Tailscale account" });
+      }
+      if (!appAllowed(req.method, req.url)) return reply.code(403).send({ error: "not available from the phone" });
+      setRequestDevice(req, device);
+      return;
+    }
     return reply.code(401).send({ error: "unauthorized" });
   });
 
@@ -325,6 +359,17 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
   app.get("/sync/status", async () => ({ google: googleAuth.status(), connectors: scheduler.snapshot() }));
 
   registerActivityRoutes(app, { store, llm, alerts, now });
+  registerPhoneRoutes(app, {
+    store,
+    phone: store.phone,
+    llm,
+    alerts,
+    now,
+    timezone: () => config.timezone,
+    push: { sender: pushSender, publicKey: config.vapidPublicKey },
+    publicUrl: config.publicUrl,
+    log: { error: (o, m) => app.log.error(o, m) },
+  });
   registerUiRoutes(app, {
     store,
     plans,
@@ -344,6 +389,7 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
     const t = now();
     const tz = config.timezone;
     store.expireAlerts(["nudge", "nudge-late", "guess"], new Date(t.getTime() - 30 * 60_000).toISOString());
+    checkReminders(store.phone, alerts, t);
     checkNudges(store, alerts, t, tz, config.universityDomains);
     checkDailySummary(store, alerts, t, tz, config.dailySummaryHour, config.universityDomains);
     if (t.getTime() - lastPrune >= 3600_000) {

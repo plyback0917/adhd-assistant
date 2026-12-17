@@ -2,6 +2,7 @@ import Database from "better-sqlite3";
 import fs from "node:fs";
 import path from "node:path";
 import { ACTIVITY_SCHEMA, ActivityStore } from "./activity/store.js";
+import { PHONE_SCHEMA, PhoneStore } from "./phone/store.js";
 
 export type TaskStatus = "open" | "done" | "dropped";
 
@@ -197,13 +198,16 @@ export function openDb(file: string) {
   db.pragma("secure_delete = ON");
   db.exec(SCHEMA);
   db.exec(ACTIVITY_SCHEMA);
+  db.exec(PHONE_SCHEMA);
   return new Store(db);
 }
 
 export class Store {
   readonly activity: ActivityStore;
+  readonly phone: PhoneStore;
   constructor(readonly db: Database.Database) {
     this.activity = new ActivityStore(db);
+    this.phone = new PhoneStore(db);
   }
 
   addEvent(e: CaptureEvent): number {
