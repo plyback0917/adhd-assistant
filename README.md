@@ -82,6 +82,54 @@ model, a few per poll, which turns requests into tasks. Calendar moves and cance
 next 7 days alert; meetings never become tasks. Notifications: at most 3 per 10 minutes, and
 between 23:00 and 07:00 only travel and security alerts pop up. They only fire while the Mac is awake.
 
+## Getting to know you (first launch)
+
+Nothing to fill in. The first time the hub runs it sweeps everything that's already connected and
+builds a starting picture: the people you're in touch with, courses and deadlines, routines
+(lectures, when you usually start and wind down), places, ongoing projects, things you promised,
+messages and emails that look like they're waiting on you, and the apps and services you use.
+
+| Source | What's read | Kept |
+| --- | --- | --- |
+| Gmail | last 12 months, headers and Gmail's snippet (no bodies), promotions and social skipped | who, when, subject; snippets deleted when the sweep ends |
+| Google Calendar | 6 months back and ahead, all your calendars except holidays | title, time, place, attendees |
+| Google Drive | file list for the last 12 months, folder names | names and dates |
+| Google Contacts, Tasks | saved and "other" contacts, open tasks | names, emails, phone numbers, task titles |
+| QMplus | deadlines the hub already syncs | |
+| Messages (iMessage, SMS) | last 12 months | who, when, direction, and cues like "asked a question" or "said I'll"; **never the text** |
+| Apple Notes | titles and folders | **never note bodies**; locked notes skipped |
+| Contacts on this Mac | names for phone numbers and emails | |
+| Files | documents in Documents, Desktop and Downloads you opened in the last 6 months (Spotlight) | names, folders, dates; never contents |
+| Browser history | Chrome, Brave, Edge, Arc, Safari, last 90 days | one row per site per day; banks, health and other excluded sites dropped |
+| Apps | names of installed apps | |
+| Screenpipe | last 30 days | app and window names per day; never screen text |
+
+It is gentle on the Mac: one small step at a time at low priority, quick while the Mac is idle,
+locked or charging, slow while you're using it, and it stops below 30% battery, when the Mac is
+busy, or when recording is paused. Everything is resumable: restarts, sleep and lost Wi-Fi just
+pick up where it left off. The local model is used only for a few small questions (how you know
+your top people, whether an email really waits on you), at most `BOOTSTRAP_LLM_PER_HOUR` times an
+hour and only while the Mac is idle with enough charge. It runs again every week for anything new.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/bootstrap/status` | Progress per source, counts of what was found, a few highlights |
+| POST | `/bootstrap/pause` / `/bootstrap/resume` | Pause or resume it |
+| POST | `/bootstrap/restart` | Forget what it found and start over |
+| GET | `/bootstrap/profile?kind=person` | What it concluded (person, commitment, course, deadline, routine, place, project, open_loop, service), with evidence |
+| GET | `/bootstrap/services` | Services you seem to use and how the assistant can read each |
+
+**One Google sign-in covers everything**: Gmail, Calendar, Drive, Contacts and Tasks, all read-only.
+If you connected Google before Contacts and Tasks were added, the menu shows "One more Google
+sign-in"; it's the same account. In Google Cloud, also enable the **People API** and the
+**Google Tasks API** for the project.
+
+**Messages, Notes, Safari and Contacts need Full Disk Access** for the program running the hub.
+Until it's granted those sources show "Needs Full Disk Access" and everything else carries on; once
+granted they're read automatically within a few hours (or at the next hub restart). Grant it in
+System Settings > Privacy & Security > Full Disk Access to the real `node` binary
+(`realpath $(which node)`); a Homebrew upgrade of Node changes that path.
+
 ## Run the Mac app
 
 1. Install and start [Screenpipe](https://screenpi.pe) and grant it Screen Recording and Accessibility.
