@@ -1,9 +1,11 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { ResumePoint, Task } from "../db.js";
+import { weightOf } from "../breakdown/priority.js";
 
 export const PLAN_SYSTEM = `You write the morning plan for a university student with ADHD.
 Rules:
-- Lead with at most 3 must-dos for today, ordered by deadline and effort.
+- Lead with at most 3 must-dos for today, ordered by marks at stake and how soon they are due.
+  A heavier piece due soon comes before a small one that is already days late.
 - Be concrete: name the real course, document, person, time and progress numbers you are given.
   Never give generic advice ("break it into steps") without the actual steps for this task.
 - For each must-do, give the very first physical step and, if a resume point exists,
@@ -61,7 +63,8 @@ export function buildPlanPrompt(input: PlanInput): string {
   const now = new Date(input.now).getTime();
   const lines = input.tasks.map((t) => {
     const overdue = t.due_at && new Date(t.due_at).getTime() < now ? ", OVERDUE" : "";
-    const due = t.due_at ? `due ${friendlyTime(t.due_at, input.timezone)}${overdue}` : "no deadline";
+    const w = weightOf(t);
+    const due = (t.due_at ? `due ${friendlyTime(t.due_at, input.timezone)}${overdue}` : "no deadline") + (w ? `, worth ${w}%` : "");
     const resume = t.resume
       ? ` | left off: ${t.resume.location ?? "?"} in ${t.resume.document ?? t.resume.app ?? "?"}` +
         `${t.resume.progress ? `, progress ${t.resume.progress}` : ""} (${t.resume.summary})`

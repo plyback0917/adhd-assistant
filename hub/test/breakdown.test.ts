@@ -307,6 +307,23 @@ describe("past appointments", () => {
   });
 });
 
+describe("focus priority", () => {
+  it("puts a heavy piece due tomorrow ahead of late low-weight work", async () => {
+    const now = new Date("2026-12-17T07:00:00Z");
+    const { app, store } = m.server.buildServer(m.db.openDb(":memory:"), fakeLlm(), { now: () => now });
+    store.upsertTask({ title: "Submit mySkills Task 3 for ECS533U (3%)", due_at: "2026-12-14T10:00:00Z", source: "moodle", source_ref: "s3" });
+    const lab = store.upsertTask({ title: "EMS515U Python lab report", due_at: "2026-12-11T23:59:00Z", source: "moodle", source_ref: "py", details: "Lab report worth 40% of the module." });
+    const servo = store.upsertTask({ title: "EMS512U Servo drive circuit (40%)", due_at: "2026-12-18T23:59:00Z", source: "moodle", source_ref: "sv" });
+    const pr = await import("../src/breakdown/priority.js");
+    expect(pr.weightOf(store.getTask(lab)!)).toBe(40);
+    const today = (await app.inject({ method: "GET", url: "/today", headers: auth })).json();
+    expect(today.focus.id).toBe(servo);
+    // With the servo done, the 40% lab report (6 days late) beats the 3% item.
+    store.setTaskStatus(servo, "done");
+    expect((await app.inject({ method: "GET", url: "/today", headers: auth })).json().focus.id).toBe(lab);
+  });
+});
+
 describe("plan prompt", () => {
   it("includes each task's next step", () => {
     const p = m.plan.buildPlanPrompt({
@@ -316,6 +333,8 @@ describe("plan prompt", () => {
       recentActivity: [],
     });
     expect(p).toContain("next step (3 of 9, ~20 min): Do the question that looks easiest");
+    const w = m.plan.buildPlanPrompt({ now: NOW.toISOString(), timezone: TZ, tasks: [{ ...task({ title: "Servo circuit (40%)", due_at: "2026-12-18T23:59:00Z" }), resume: null }], recentActivity: [] });
+    expect(w).toContain("worth 40%");
   });
 });
 
