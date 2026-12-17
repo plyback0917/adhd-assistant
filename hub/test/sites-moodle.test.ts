@@ -194,10 +194,12 @@ describe("QMplus site reader", () => {
     const { store, conn, ctx, m } = setup();
     const screen = store.upsertTask({ title: "Submit: ECS essay (40%)", due_at: null, source: "mac.screen", source_ref: "s1" });
     const other = store.upsertTask({ title: "MTH402 essay plan", due_at: null, source: "gmail", source_ref: "g1" });
+    const plural = store.upsertTask({ title: "Submit ECS essays (ECS501)", due_at: null, source: "mac.screen", source_ref: "s2" });
     const mine = store.upsertTask({ title: "ECS essay", due_at: null, source: "manual", source_ref: null });
     m.setStatus("submitted");
     await conn.poll(ctx);
     expect(store.getTask(screen)!.status).toBe("done");
+    expect(store.getTask(plural)!.status).toBe("done");
     expect(store.getTask(other)!.status).toBe("open");
     expect(store.getTask(mine)!.status).toBe("open");
   });
