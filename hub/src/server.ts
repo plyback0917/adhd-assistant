@@ -1,4 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
+import { setDefaultAutoSelectFamilyAttemptTimeout } from "node:net";
 import Fastify from "fastify";
 import { z } from "zod";
 import { config } from "./config.js";
@@ -8,6 +9,9 @@ import { MoodleToken } from "./sites/moodle/token.js";
 import { moodleReader } from "./sites/moodle/reader.js";
 import { allowedReaders, siteConnector } from "./sites/index.js";
 import { SITE_HANDOFF_ROUTES, registerSiteRoutes, siteCorsHeaders } from "./sites/routes.js";
+// Node gives each address 250 ms by default; on slower networks every IPv6/IPv4 attempt then
+// times out ("fetch failed") even though curl connects fine. QMplus hit this.
+setDefaultAutoSelectFamilyAttemptTimeout(2000);
 import { readBattery } from "./bootstrap/sources/mac/battery.js";
 import { type Llm, defaultLlm } from "./agent/llm.js";
 import { applyTriage } from "./agent/apply-triage.js";
