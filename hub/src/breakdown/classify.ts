@@ -58,6 +58,8 @@ export function classify(task: Pick<Task, "title" | "url" | "notes"> & { details
   for (const [type, test] of RULES) if (test(title, url)) return type;
   const all = `${title} ${briefOf(task).slice(0, 400).toLowerCase()}`;
   for (const [type, test] of RULES) if (test(all, url)) return type;
+  // "Submit mySkills Task 3": the work mostly exists already; what's left is finishing and handing in.
+  if (/^(submit|hand in|turn in|upload|finish|finalise|finalize)\b/.test(title)) return "submission";
   if (WEAK_ASSIGNMENT.test(all) || url.includes("/mod/assign/")) return "problem_set";
   return "generic";
 }

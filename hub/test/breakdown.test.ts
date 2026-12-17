@@ -91,6 +91,7 @@ describe("classifier", () => {
     ["Tidy desk", "generic"],
     ["Attend Advisor Session for EMS516U", "appointment"],
     ["Meeting with Dr Patel", "appointment"],
+    ["Submit mySkills Task 3 for ECS533U", "submission"],
     ["Book advisor appointment", "admin"],
     ["Prepare slides for seminar", "presentation"],
   ])("%s -> %s", (title, type) => {
@@ -115,7 +116,7 @@ describe("facts from the brief", () => {
 });
 
 describe("templates", () => {
-  const types = ["essay", "problem_set", "quiz", "reading", "exam_revision", "presentation", "admin", "appointment", "generic"] as const;
+  const types = ["essay", "problem_set", "quiz", "reading", "exam_revision", "presentation", "admin", "appointment", "submission", "generic"] as const;
   it.each(types)("%s: tiny starter, small steps, done criteria", (type) => {
     const f = m.classify.extractFacts(task({ title: "T" }));
     const t = m.tpl.buildTemplate(type, task({ title: "T" }), f);
