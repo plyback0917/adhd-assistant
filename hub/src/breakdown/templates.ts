@@ -117,6 +117,14 @@ function specs(type: TaskType, T: string, f: Facts): Spec[] {
         ["admin.send", "Read it once, then send, submit or pay", 2, "low", "It is sent"],
         ["admin.proof", "Save the confirmation and note any follow-up date", 2, "low", "Confirmation saved"],
       ];
+    case "appointment":
+      return [
+        ["appt.start", `Open the calendar entry or email for ${T} and note the time, room or link`, 2, "low", "Time and place are written down"],
+        ["appt.questions", "Write the 2 things you most want to ask or get from it", 5, "low", "2 lines written"],
+        ["appt.bring", "Put what you need in your bag or open it in a tab (notes, laptop, ID)", 5, "low", "Everything is packed or open"],
+        ["appt.go", "Leave or join 10 minutes early", 5, "low", "You are there", { atomic: true }],
+        ["appt.after", "Straight after, write one line on what was agreed and any next step", 5, "low", "One line saved"],
+      ];
     default:
       return [
         ["gen.start", `Open where ${T} lives: the page, file or message`, 2, "low", "It is on screen"],
@@ -168,7 +176,7 @@ export function buildTemplate(type: TaskType, task: Pick<Task, "title" | "url">,
   const steps = finalise(raw).map((s, i) => ({ ...s, id: `s${i + 1}` }));
   const materials = [
     ...(task.url ? [`QMplus page: ${task.url}`] : []),
-    ...(type === "admin" || type === "generic" ? [] : ["The brief"]),
+    ...(type === "admin" || type === "generic" || type === "appointment" ? [] : ["The brief"]),
     ...(facts.course && type !== "admin" ? [`${facts.course} lecture slides`] : []),
     ...facts.links.filter((l) => l !== task.url).slice(0, 3),
   ].slice(0, 6);
@@ -179,7 +187,8 @@ export function buildTemplate(type: TaskType, task: Pick<Task, "title" | "url">,
     ...(facts.submit_via ? [`Uploaded to ${facts.submit_via}, confirmation saved`] : []),
     ...(facts.weight_pct ? [`Worth ${facts.weight_pct}% of the module`] : []),
   ];
-  if (!done_criteria.length) done_criteria.push(type === "admin" ? "Sent, with the confirmation saved" : "Handed in where the brief says");
+  if (!done_criteria.length)
+    done_criteria.push(type === "admin" ? "Sent, with the confirmation saved" : type === "appointment" ? "You went, and noted what was agreed" : "Handed in where the brief says");
   return { steps, materials, done_criteria: done_criteria.slice(0, 5) };
 }
 
