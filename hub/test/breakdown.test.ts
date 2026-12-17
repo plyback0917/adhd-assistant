@@ -137,6 +137,11 @@ describe("templates", () => {
     expect(drafts(1500)).toBe(5);
     expect(drafts(10000)).toBe(6);
   });
+  it("drops the leading verb from a submission starter", () => {
+    const t = task({ title: "Submit: SEQ 002 Coursework (47%)" });
+    const b = m.tpl.buildTemplate("submission", t, m.classify.extractFacts(t));
+    expect(b.steps[0].text).toBe("Open your draft for SEQ 002 Coursework (47%) and scroll to the end");
+  });
   it("turns brief facts into done-criteria", () => {
     const t = task({ title: "ECS401: Coursework 1", details: BRIEF, source: "moodle" });
     const b = m.tpl.buildTemplate("essay", t, m.classify.extractFacts(t));

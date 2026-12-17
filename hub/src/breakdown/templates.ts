@@ -119,7 +119,7 @@ function specs(type: TaskType, T: string, f: Facts): Spec[] {
       ];
     case "submission":
       return [
-        ["sub.start", `Open your draft for ${T.replace(/^(submit|hand in|turn in|upload|finish|finalise|finalize)\s+/i, "")} and scroll to the end`, 2, "low", "The draft is open"],
+        ["sub.start", `Open your draft for ${T.replace(/^(submit|hand in|turn in|upload|finish|finalise|finalize)\s*:?\s*/i, "")} and scroll to the end`, 2, "low", "The draft is open"],
         ["sub.brief", "Open the task page next to it and list what it asks for", 5, "low", "A short checklist exists"],
         ["sub.gap", "Tick the checklist against the draft and mark the one biggest gap", 5, "low", "Every item has a tick or a mark"],
         ["sub.fix", "Fix that gap only. Good enough beats perfect here", 25, "high", "The marked gap is filled"],
