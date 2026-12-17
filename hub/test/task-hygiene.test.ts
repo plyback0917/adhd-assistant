@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { openDb, type Store } from "../src/db.js";
 import { applyTriage } from "../src/agent/apply-triage.js";
 import { compare, detectSubmission, features, isEphemeral, isNoise, pickDue, sanitizeDue } from "../src/tasks/match.js";
-import { cleanup, expire, mergeTasks, scanEvidence, undoMerge } from "../src/tasks/hygiene.js";
+import { cleanup, expire, mergeTasks, moveTaskReferences, scanEvidence, undoMerge } from "../src/tasks/hygiene.js";
 
 const NOW = new Date("2026-12-17T07:00:00Z");
 const screen = (title: string, due_at: string | null = null, notes: string | null = null) => ({ title, source: "mac.screen", due_at, notes });
@@ -283,5 +283,22 @@ describe("evidence on screen and in mail", () => {
     expect(store.getTask(a)?.status).toBe("done");
     expect(store.getTask(b)?.status).toBe("open");
     expect(scanEvidence(store, NOW)).toEqual([]); // cursor moved on
+  });
+});
+
+describe("other features deleting a task", () => {
+  it("moveTaskReferences leaves nothing pointing at the deleted task", () => {
+    const store = openDb(":memory:");
+    const [a, b] = seed(store, [
+      ["Submit mySkills Task 3", "moodle", "2026-12-18T23:59:00Z"],
+      ["EMS512U Servo coursework", "moodle", "2026-12-19T23:59:00Z"],
+    ]);
+    const id = applyTriage(store, tri("Submit mySkills Task 3 - Submission Link"), { source: "mac.screen", now: NOW })[0];
+    expect(id).toBe(a);
+    const other = b;
+    moveTaskReferences(store, id, other);
+    store.db.prepare(`DELETE FROM tasks WHERE id=?`).run(id);
+    expect(store.db.prepare(`SELECT COUNT(*) AS n FROM task_aliases WHERE task_id=?`).get(id)).toEqual({ n: 0 });
+    expect(applyTriage(store, tri("Submit mySkills Task 3 - Submission Link"), { source: "mac.screen", now: NOW })).toEqual([other]);
   });
 });
