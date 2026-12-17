@@ -65,6 +65,7 @@ export interface PushOptions {
 
 export const DEFAULT_PUSH_KINDS = [
   "travel",
+  "leave",
   "security",
   "money",
   "expiry",

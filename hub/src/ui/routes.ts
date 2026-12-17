@@ -12,10 +12,15 @@ import type { BreakdownEngine } from "../breakdown/engine.js";
 import { isPastAppointment } from "../breakdown/classify.js";
 import { priorityScore, weightOf } from "../breakdown/priority.js";
 import { type PlanStore, type StoredPlan, parsePlan } from "./plan.js";
+import type { FocusStore } from "../focus/store.js";
+import { doneToday, sessionView } from "../focus/routes.js";
+import { nextTransition } from "../focus/transitions.js";
 
 export interface UiDeps {
   store: Store;
   plans: PlanStore;
+  /** Focus sessions and the done log; optional so older tests still work. */
+  focus?: FocusStore;
   /** Optional so older callers and tests still work; the server always passes it. */
   breakdowns?: BreakdownEngine;
   now: () => Date;
@@ -25,7 +30,7 @@ export interface UiDeps {
 }
 
 /** Alert kinds the app shows elsewhere (questions) or that are only for notifications. */
-const HIDDEN_ALERT_KINDS = new Set(["guess"]);
+const HIDDEN_ALERT_KINDS = new Set(["guess", "leave"]);
 const minutesBetween = (a: string | number, b: string | number) => Math.max(0, Math.round((Date.parse(String(b)) - Date.parse(String(a))) / 60_000));
 
 /**
@@ -148,6 +153,11 @@ export function buildToday(deps: UiDeps, skip: ReadonlySet<number> = new Set()) 
 
   const summary = daySummary(store, day, tz, t, config.universityDomains);
 
+  // A running focus block or "Work with me" session; questions wait until it ends or he takes a break.
+  const running = deps.focus?.current(t) ?? null;
+  const session = running && deps.focus ? sessionView({ store, focus: deps.focus }, running, t) : null;
+  const quiet = Boolean(session && !session.on_break);
+
   return {
     now: t.toISOString(),
     day,
@@ -169,7 +179,10 @@ export function buildToday(deps: UiDeps, skip: ReadonlySet<number> = new Set()) 
     plan,
     plan_running: deps.planRunning(),
     alerts: { items: unseen.slice(0, 5), more: Math.max(0, unseen.length - 5) },
-    questions,
+    questions: quiet ? [] : questions,
+    session,
+    transition: nextTransition(store, t),
+    done_today: deps.focus ? doneToday({ focus: deps.focus }, t, tz, day) : [],
     can_wait_count: plan?.can_wait.length ?? 0,
     day_so_far: {
       active_s: summary.active_s,
