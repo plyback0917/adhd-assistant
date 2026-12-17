@@ -1,3 +1,4 @@
+import { normaliseTitle } from "../agent/apply-triage.js";
 import type Database from "better-sqlite3";
 import type { Store, Task } from "../db.js";
 import type { Alerts } from "../sync/alerts.js";
@@ -5,6 +6,7 @@ import {
   type Comparison,
   compare,
   detectSubmission,
+  submittedFileStem,
   features,
   isCoursework,
   isEphemeral,
@@ -570,8 +572,18 @@ export function closeOnEvidence(
     if (isProtected(t.source) && c.strength !== "strong") continue;
     hits.add(canonicalId(store, t.id));
   }
+  // Leftover checklist tasks that name the handed-in file ("Verify Level 5 - Task 3 form") are done too.
+  const stem = submittedFileStem(text);
+  if (stem) {
+    for (const t of store.openTasks()) {
+      if (t.id === excludeId || isProtected(t.source) || isKept(store, t.id)) continue;
+      const title = normaliseTitle(t.title).replace(/[^a-z0-9]+/g, " ");
+      if (` ${title} `.includes(` ${stem} `)) closeAsSubmitted(store, t.id, snippet, now);
+    }
+  }
   if (hits.size !== 1) return null;
   const [id] = hits;
+  if (store.getTask(id)?.status !== "open") return id;
   return closeAsSubmitted(store, id, snippet, now) ? id : null;
 }
 

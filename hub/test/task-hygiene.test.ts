@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { openDb, type Store } from "../src/db.js";
 import { applyTriage } from "../src/agent/apply-triage.js";
 import { compare, detectSubmission, features, isEphemeral, isNoise, pickDue, sanitizeDue } from "../src/tasks/match.js";
-import { cleanup, expire, keepTask, mergeTasks, moveTaskReferences, scanEvidence, undoMerge } from "../src/tasks/hygiene.js";
+import { cleanup, closeOnEvidence, expire, keepTask, mergeTasks, moveTaskReferences, scanEvidence, undoMerge } from "../src/tasks/hygiene.js";
 
 const NOW = new Date("2026-12-17T07:00:00Z");
 const screen = (title: string, due_at: string | null = null, notes: string | null = null) => ({ title, source: "mac.screen", due_at, notes });
@@ -334,5 +334,25 @@ describe("tasks put back by hand stay put", () => {
     const again = cleanup(store, NOW);
     expect(again.merged).toBe(0);
     expect(store.openTasks().map((t) => t.id).sort()).toEqual([a, b, old].sort());
+  });
+});
+
+describe("a hand-in receipt closes the checklist leftovers", () => {
+  it("closes every task naming the submitted file", () => {
+    const store = openDb(":memory:");
+    const [a, b, c, other] = seed(store, [
+      ["Verify and submit 'Level 5 - Task 3' form", "mac.screen", "2026-12-14T23:59:54Z"],
+      ["Review and verify 'Level 5 - Task 3' form details before submission", "mac.screen", "2026-12-14T15:59:59Z"],
+      ["Review and verify Level 5 - Task 3 - Seungho Shin.docx", "mac.screen", "2026-12-14T23:59:54Z"],
+      ["Submit Level 5 - Task 4 form", "mac.screen", "2026-12-20T23:59:54Z"],
+    ]);
+    closeOnEvidence(
+      store,
+      "Turnitin receipt",
+      "Dear Seungho Shin, You have successfully submitted the file Level 5 - Task 3 - Seungho Shin.docx to the assignment mySkills Task 3 - Submission Link (3%) in the class ECS533U",
+      NOW,
+    );
+    expect([a, b, c].map((id) => store.getTask(id)?.status)).toEqual(["done", "done", "done"]);
+    expect(store.getTask(other)?.status).toBe("open");
   });
 });
