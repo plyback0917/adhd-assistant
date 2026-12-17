@@ -148,6 +148,7 @@ describe("QMplus site reader", () => {
     expect(m.urls.join(" ")).not.toContain("abcdef0123456789");
     // First poll: alerts are stored silently.
     expect(store.listAlerts(false).every((a) => a.notified_at === "silent")).toBe(true);
+    expect(store.listAlerts(true)).toEqual([]); // already-there things don't fill the menu
     expect(store.listAlerts(false).some((a) => a.title.includes("Room change"))).toBe(true);
   });
 
@@ -209,6 +210,27 @@ describe("QMplus site reader", () => {
     expect(store.taskByRef("moodle:assign:11")!.id).toBe(icalId);
     await syncMoodle(store, "https://x.test/cal.ics", icsFetch);
     expect(store.openTasks().filter((t) => t.title.includes("ECS essay"))).toHaveLength(1);
+  });
+
+  it("merges a feed deadline with a different event id when due time and name match", async () => {
+    const { store, conn, ctx } = setup();
+    const ics = [
+      "BEGIN:VCALENDAR",
+      "BEGIN:VEVENT",
+      "UID:999@qmplus.example.ac.uk",
+      "SUMMARY:ECS essay is due",
+      "DTSTART:20261218T170000Z",
+      "DTEND:20261218T170000Z",
+      "CATEGORIES:ECS501",
+      "END:VEVENT",
+      "END:VCALENDAR",
+    ].join("\r\n");
+    const icsFetch = (async () => new Response(ics)) as unknown as typeof fetch;
+    await syncMoodle(store, "https://x.test/cal.ics", icsFetch);
+    await conn.poll(ctx);
+    await syncMoodle(store, "https://x.test/cal.ics", icsFetch);
+    expect(store.openTasks().filter((t) => t.title.includes("ECS essay"))).toHaveLength(1);
+    expect(store.taskByRef("moodle:assign:11")).not.toBeNull();
   });
 
   it("skips a function QMplus refuses and keeps going", async () => {

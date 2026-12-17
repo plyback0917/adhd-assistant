@@ -21,20 +21,25 @@ interface Seen {
 export function applyFound(ctx: SyncContext, site: string, label: string, items: FoundItem[], hooks: ApplyHooks = {}) {
   const { store, alerts } = ctx;
   const primed = store.getState(`${site}:primed`) === "1";
+  // Before the first full poll, everything found was already there: file it as seen, so the
+  // menu doesn't fill with hundreds of old announcements and materials.
+  const raise = (a: Parameters<typeof alerts.raise>[0]) => {
+    const id = alerts.raise({ ...a, silent: !primed });
+    if (id !== null && !primed) store.markAlertSeen(id);
+  };
   let created = 0;
   let changed = 0;
   let closed = 0;
   for (const it of items) {
     const ref = `${site}:${it.ref}`;
     if (!it.task) {
-      alerts.raise({
+      raise({
         kind: it.kind === "announcement" ? "announcement" : it.kind === "resource" ? "resource" : "feedback",
         severity: "normal",
         title: it.title,
         body: it.note ?? it.details?.slice(0, 200) ?? null,
         url: it.url,
         dedupe_key: ref,
-        silent: !primed,
       });
       continue;
     }
@@ -49,28 +54,26 @@ export function applyFound(ctx: SyncContext, site: string, label: string, items:
       if (!seen) {
         created++;
         if (!it.done && (!it.due_at || Date.parse(it.due_at) > ctx.now().getTime())) {
-          alerts.raise({
+          raise({
             kind: "deadline",
             severity: "normal",
             title: `New on ${label}: ${title}`,
             body: it.due_at ? `Due ${it.due_at.slice(0, 16).replace("T", " ")} UTC` : null,
             url: it.url,
             dedupe_key: `${ref}:new`,
-            silent: !primed,
-          });
+              });
         }
       } else {
         changed++;
         if (seen.due !== it.due_at && it.due_at) {
-          alerts.raise({
+          raise({
             kind: "deadline",
             severity: "high",
             title: `Deadline moved: ${title}`,
             body: `Now due ${it.due_at.slice(0, 16).replace("T", " ")} UTC${seen.due ? ` (was ${seen.due.slice(0, 16).replace("T", " ")})` : ""}`,
             url: it.url,
             dedupe_key: `${ref}:due:${it.due_at}`,
-            silent: !primed,
-          });
+              });
         }
       }
       if (!it.done && task.status === "open") hooks.onTaskChanged?.(task.id);

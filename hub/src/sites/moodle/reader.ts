@@ -466,6 +466,21 @@ export function moodleReader(o: MoodleReaderOptions): SiteReader {
         return out;
       }
 
+      // The calendar feed may hold the same deadline under an event id the timeline didn't show:
+      // fold any feed task with the same due time and a matching name into the API task.
+      for (const it of items) {
+        if (!it.task || !it.due_at) continue;
+        const dupes = ctx.store.db
+          .prepare(`SELECT source_ref, title FROM tasks WHERE source='moodle' AND source_ref LIKE ? AND due_at=?`)
+          .all(`moodle:%@${host}`, it.due_at) as Array<{ source_ref: string; title: string }>;
+        for (const d of dupes) {
+          if (!similarTitle(d.title, it.title)) continue;
+          ctx.store.rekeyTask(d.source_ref, `moodle:${it.ref}`);
+          const eventId = /^moodle:(\d+)@/.exec(d.source_ref)?.[1];
+          if (eventId) put(`event:${eventId}`, { ref: it.ref });
+        }
+      }
+
       last = { last_poll: now.toISOString(), calls: client.calls, found: items.length, skipped_functions: [...new Set(skipped)], complete };
       return {
         items,
@@ -501,4 +516,22 @@ function assignmentDetails(a: Assignment, status: string | null, rubric: string 
     rubric ? `Marking criteria:\n${rubric}` : "",
   ].filter(Boolean);
   return parts.length ? cap(parts.join("\n\n")) : null;
+}
+
+/** Same piece of work under two names, e.g. "ECS501: ECS essay" and "ECS essay is due". */
+export function similarTitle(a: string, b: string): boolean {
+  const words = (s: string) =>
+    new Set(
+      s
+        .toLowerCase()
+        .replace(/\b(is due|should be completed|due|opens|closes)\b/g, " ")
+        .split(/[^\p{L}\p{N}]+/u)
+        .filter((w) => w.length > 2),
+    );
+  const x = words(a);
+  const y = words(b);
+  if (!x.size || !y.size) return false;
+  let both = 0;
+  for (const w of x) if (y.has(w)) both++;
+  return both / Math.min(x.size, y.size) >= 0.6;
 }
