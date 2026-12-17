@@ -75,7 +75,7 @@ export const store = {
   error: null,
   bootstrap: null,
   /** Optimistic changes not yet confirmed by the hub, applied over each poll. */
-  hidden: { tasks: new Set(), alerts: new Set(), questions: new Set() },
+  hidden: { tasks: new Set(), alerts: new Set(), questions: new Set(), steps: new Map() },
   subscribe(fn) {
     listeners.add(fn);
     return () => listeners.delete(fn);
@@ -105,6 +105,12 @@ export function refresh() {
         if (!pending && !typing) return location.reload();
       }
       store.appVersion ??= today.app_version;
+      // Steps ticked here in the last minute that this answer doesn't show yet.
+      for (const [key, at] of store.hidden.steps) {
+        const [id, n] = key.split(":").map(Number);
+        if (Date.now() - at > 60_000) store.hidden.steps.delete(key);
+        else if (today.focus?.id === id) now.markStepDone(today.focus.breakdown, n);
+      }
       store.today = today;
       store.error = null;
       // The first-launch sweep (another part of the hub) may not exist yet; ignore it if so.
@@ -425,7 +431,14 @@ try {
 } catch {
   phone = null;
 }
-if (phone?.queue) ctx.queue = (method, path, body) => phone.queue(method, path, body);
+// Queued taps are sent straight away (and kept if the Mac can't be reached); waiting for the send
+// means the refresh that follows already sees the change.
+if (phone?.queue)
+  ctx.queue = async (method, path, body) => {
+    await phone.queue(method, path, body);
+    await phone.outbox?.flush?.();
+    await phone.outbox?.flush?.();
+  };
 else ctx.queue = (method, path, body) => api(path, { method, body });
 
 // A tab named in the link (#day, #capture from a reminder) opens first.
