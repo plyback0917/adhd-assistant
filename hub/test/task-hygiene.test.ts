@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { openDb, type Store } from "../src/db.js";
 import { applyTriage } from "../src/agent/apply-triage.js";
 import { compare, detectSubmission, features, isEphemeral, isNoise, pickDue, sanitizeDue } from "../src/tasks/match.js";
-import { cleanup, expire, mergeTasks, moveTaskReferences, scanEvidence, undoMerge } from "../src/tasks/hygiene.js";
+import { cleanup, expire, keepTask, mergeTasks, moveTaskReferences, scanEvidence, undoMerge } from "../src/tasks/hygiene.js";
 
 const NOW = new Date("2026-12-17T07:00:00Z");
 const screen = (title: string, due_at: string | null = null, notes: string | null = null) => ({ title, source: "mac.screen", due_at, notes });
@@ -315,5 +315,24 @@ describe("merges the Mac run got wrong", () => {
     // Still merges what it should.
     expect(s("Submit mySkills Task 3 - Submission Link (3%)", "ECS533U 2026/27: mySkills Task 3 - Submission Link (3%)", "moodle")).toBe(true);
     expect(s("Submit Caterpillar Engineering - 12 Month Placement Scheme Application", "Complete Caterpillar Engineering - 12 Month Placement Scheme Application (Step 1: Create Account)")).toBe(true);
+  });
+});
+
+describe("tasks put back by hand stay put", () => {
+  it("an undone merge is not redone and a kept task does not expire", () => {
+    const store = openDb(":memory:");
+    const [a, b, old] = seed(store, [
+      ["Verify file format and upload EMS512U Group Coursework Report", "mac.screen", "2026-12-18T23:59:00Z"],
+      ["Upload EMS512U Group Coursework Report", "mac.screen", "2026-12-18T23:59:00Z"],
+      ["Complete AI for Student Learning certificate", "mac.screen", "2026-12-01T23:59:00Z"],
+    ]);
+    const first = cleanup(store, NOW);
+    expect(first.merged).toBe(1);
+    const mergeId = (store.db.prepare(`SELECT id FROM task_merges`).get() as { id: number }).id;
+    undoMerge(store, mergeId, NOW);
+    keepTask(store, old, NOW);
+    const again = cleanup(store, NOW);
+    expect(again.merged).toBe(0);
+    expect(store.openTasks().map((t) => t.id).sort()).toEqual([a, b, old].sort());
   });
 });
