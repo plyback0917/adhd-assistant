@@ -209,6 +209,7 @@ describe("one-off clean-up of what is already there", () => {
       [
         "EMS515U 2026/27: SEQ001 - CWK - Python-based individual laboratory report (40%) - Due 11/12/2026 23:59",
         "Reply to Jue about the arm deadline",
+        "Review submission penalty for ECS533U SEQ 002_CWK_Coursework", // a follow-up, kept apart
         "Session 1 notes for EMS512U report: Session 1",
         "Session 2 notes for EMS512U report: Session 2",
       ].sort(),
@@ -300,5 +301,19 @@ describe("other features deleting a task", () => {
     store.db.prepare(`DELETE FROM tasks WHERE id=?`).run(id);
     expect(store.db.prepare(`SELECT COUNT(*) AS n FROM task_aliases WHERE task_id=?`).get(id)).toEqual({ n: 0 });
     expect(applyTriage(store, tri("Submit mySkills Task 3 - Submission Link"), { source: "mac.screen", now: NOW })).toEqual([other]);
+  });
+});
+
+describe("merges the Mac run got wrong", () => {
+  it("keeps different actions and follow-ups apart", () => {
+    const s = (a: string, b: string, sb = "mac.screen") =>
+      compare({ title: a, source: "mac.screen" }, { title: b, source: sb }).match;
+    expect(s("Write Report: Working Principle of the Overall System for EMS512U", "Review EMS512U Lab-Student Pack 2026-27.pdf")).toBe(false);
+    expect(s("Review 'Instrumentation and Control – Group Coursework Report..docx'", "Attend Session 1 Instrumentation and Control lab")).toBe(false);
+    expect(s("Session 1: Identify required components", "Attend Session 1 EMS512U lab")).toBe(false);
+    expect(s("Review submission penalty for ECS533U SEQ 002_CWK_Coursework", "ECS533U 2026/27: SEQ 002_CWK_Coursework on Section 3 and 4 (47%)", "moodle")).toBe(false);
+    // Still merges what it should.
+    expect(s("Submit mySkills Task 3 - Submission Link (3%)", "ECS533U 2026/27: mySkills Task 3 - Submission Link (3%)", "moodle")).toBe(true);
+    expect(s("Submit Caterpillar Engineering - 12 Month Placement Scheme Application", "Complete Caterpillar Engineering - 12 Month Placement Scheme Application (Step 1: Create Account)")).toBe(true);
   });
 });
