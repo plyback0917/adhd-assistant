@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import type { SyncContext } from "../connectors/types.js";
 import type { FoundItem } from "./types.js";
+import { htmlToText } from "./text.js";
 
 export interface ApplyHooks {
   /** Called when a task is new or its title, due date or details changed (e.g. to break it down). */
@@ -31,7 +32,9 @@ export function applyFound(ctx: SyncContext, site: string, label: string, items:
   let created = 0;
   let changed = 0;
   let closed = 0;
-  for (const it of items) {
+  for (const raw0 of items) {
+    // Moodle names can carry HTML entities ("R&amp;D").
+    const it = { ...raw0, title: htmlToText(raw0.title), course: raw0.course ? htmlToText(raw0.course) : null };
     const ref = `${site}:${it.ref}`;
     if (!it.task) {
       raise({
