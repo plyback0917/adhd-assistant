@@ -4,6 +4,7 @@ import path from "node:path";
 import { ACTIVITY_SCHEMA, ActivityStore } from "./activity/store.js";
 import { MEMORY_SCHEMA } from "./memory/schema.js";
 import { MemoryStore } from "./memory/store.js";
+import { BOOTSTRAP_SCHEMA } from "./bootstrap/schema.js";
 
 export type TaskStatus = "open" | "done" | "dropped";
 
@@ -200,6 +201,7 @@ export function openDb(file: string) {
   db.exec(SCHEMA);
   db.exec(ACTIVITY_SCHEMA);
   db.exec(MEMORY_SCHEMA);
+  db.exec(BOOTSTRAP_SCHEMA);
   return new Store(db);
 }
 

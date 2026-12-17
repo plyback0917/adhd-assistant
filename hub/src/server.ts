@@ -26,6 +26,11 @@ import { type Embedder, ollamaEmbedder } from "./memory/embed.js";
 import { MemoryWorker } from "./memory/distill.js";
 import { registerMemoryRoutes } from "./memory/routes.js";
 import { checkCommitmentNudges } from "./memory/commitments.js";
+import { createBootstrap } from "./bootstrap/index.js";
+import { registerBootstrapRoutes } from "./bootstrap/routes.js";
+import type { MemorySink } from "./bootstrap/sink.js";
+import type { Job } from "./bootstrap/job.js";
+import type { MacEnv } from "./bootstrap/sources/mac/env.js";
 
 export interface ServerOptions {
   googleAuth?: GoogleAuth;
@@ -33,6 +38,10 @@ export interface ServerOptions {
   now?: () => Date;
   /** null turns meaning-based memory search off (keywords only). */
   embedder?: Embedder | null;
+  /** Life memory: also receives everything the first-launch sweep learns. */
+  memorySink?: MemorySink;
+  bootstrapJobs?: Job[];
+  macEnv?: MacEnv;
 }
 
 function isLoopback(ip: string) {
@@ -82,6 +91,17 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
       if (id === "google.gmail") await drainMailTriage(store, llm, alerts, config.gmailTriagePerPoll, now);
     },
   );
+  // First launch: read everything already connected, in the background, gently.
+  const bootstrap = createBootstrap({
+    store,
+    llm,
+    googleAuth,
+    now,
+    log: (m) => app.log.info(m),
+    memorySink: opts.memorySink,
+    macEnv: opts.macEnv,
+    jobs: opts.bootstrapJobs,
+  });
   /** Raises one "reconnect Google" alert when the saved sign-in stops working. */
   const checkGoogleAuth = () => {
     if (googleAuth.status() === "reauth") {
@@ -92,6 +112,16 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
         body: "Google sign-in expired, so mail and calendar are not being checked. Open the assistant menu to reconnect.",
         url: `http://127.0.0.1:${config.port}/auth/google/start`,
         dedupe_key: `auth:google:${now().toISOString().slice(0, 10)}`,
+      });
+    } else if (googleAuth.status() === "connected" && googleAuth.missingScopes().length) {
+      // The sign-in predates Contacts and Tasks: one more consent adds them (same account).
+      alerts.raise({
+        kind: "auth",
+        severity: "normal",
+        title: "One more Google sign-in adds Contacts and Tasks",
+        body: "So the assistant knows who people are and what's on your Google Tasks. Same account, read-only.",
+        url: `http://127.0.0.1:${config.port}/auth/google/start`,
+        dedupe_key: `auth:google:scopes:${googleAuth.missingScopes().join(",").length}`,
       });
     }
   };
@@ -150,12 +180,13 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
     }
     store.resolveAlert(`auth:google:${now().toISOString().slice(0, 10)}`);
     void scheduler.runAll();
+    bootstrap.poke();
     return reply
       .type("text/html")
       .send(
         page(
           "Google connected",
-          "The assistant can now read your Gmail, Calendar and Drive file list (read-only). It checks them in the background. You can close this tab.",
+          "The assistant can now read your Gmail, Calendar, Drive file list, Contacts and Tasks (read-only). It's getting to know you in the background. You can close this tab.",
         ),
       );
   });
@@ -376,6 +407,7 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
   });
   registerWebApp(app);
   registerMemoryRoutes(app, { store, llm, embedder, worker: memory, now, tz: () => config.timezone });
+  registerBootstrapRoutes(app, { store, runner: bootstrap, googleAuth, port: config.port });
 
   /**
    * The always-on part, run every minute: nudges, the evening summary, the best guess at what
@@ -408,7 +440,7 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
     });
   };
 
-  return { app, store, llm, scheduler, alerts, googleAuth, checkGoogleAuth, minuteCheck, memory };
+  return { app, store, llm, scheduler, alerts, googleAuth, checkGoogleAuth, minuteCheck, memory, bootstrap };
 }
 
 function escapeHtml(s: string) {
@@ -417,7 +449,7 @@ function escapeHtml(s: string) {
 
 // Start the server, the QMplus poller and the account sync when run directly.
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const { app, store, llm, scheduler, alerts, checkGoogleAuth, minuteCheck } = buildServer();
+  const { app, store, llm, scheduler, alerts, checkGoogleAuth, minuteCheck, bootstrap } = buildServer();
   if (config.moodleIcalUrl) {
     const poll = () =>
       syncMoodle(store, config.moodleIcalUrl)
@@ -429,6 +461,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   app.log.info(`Model provider: ${llm.name}`);
   await app.listen({ port: config.port, host: config.host });
   scheduler.start();
+  if (config.bootstrapEnabled) bootstrap.start();
   // Every minute: retry notifications held back by quiet hours or the rate limit,
   // flag tasks due today, and notice an expired Google sign-in.
   setInterval(() => {

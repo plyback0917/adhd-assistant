@@ -2,11 +2,19 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
-/** Read-only scopes. Nothing the assistant does through Google can send, change or delete. */
+/**
+ * Read-only scopes, all asked for in one sign-in so Scott never has to connect Google twice.
+ * Nothing the assistant does through Google can send, change or delete.
+ */
 export const GOOGLE_SCOPES = [
+  "openid",
+  "email",
   "https://www.googleapis.com/auth/gmail.readonly",
   "https://www.googleapis.com/auth/calendar.readonly",
   "https://www.googleapis.com/auth/drive.metadata.readonly",
+  "https://www.googleapis.com/auth/contacts.readonly",
+  "https://www.googleapis.com/auth/contacts.other.readonly",
+  "https://www.googleapis.com/auth/tasks.readonly",
 ];
 
 const AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -55,6 +63,22 @@ export class GoogleAuth {
     if (!this.configured) return "unconfigured";
     if (this.needsReauth) return "reauth";
     return this.readToken() ? "connected" : "missing";
+  }
+
+  /**
+   * Scopes Google actually granted (Google lets people untick some). Null when unknown, e.g. a
+   * sign-in saved before the scope list grew, so callers should just try the API.
+   */
+  grantedScopes(): string[] | null {
+    const t = this.readToken();
+    return t?.scope ? t.scope.split(/\s+/).filter(Boolean) : null;
+  }
+
+  /** True when a saved sign-in is missing one of the scopes the hub now asks for. */
+  missingScopes(): string[] {
+    const g = this.grantedScopes();
+    if (!g) return [];
+    return GOOGLE_SCOPES.filter((s) => s.startsWith("https://") && !g.includes(s));
   }
 
   /** Builds the consent URL and remembers the PKCE verifier for this state. */

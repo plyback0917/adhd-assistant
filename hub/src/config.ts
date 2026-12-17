@@ -90,5 +90,9 @@ export const config = {
   memoryDeadlineHours: num(process.env.MEMORY_DEADLINE_HOURS, 12),
   // Token for other AI apps (the MCP server): can reach /memory and /commitments only.
   memoryToken: process.env.MEMORY_TOKEN ?? "",
+  // First-launch sweep: how much mail to read and how often the local model may help (per hour).
+  bootstrapGmailMax: num(process.env.BOOTSTRAP_GMAIL_MAX, 15000),
+  bootstrapModelPerHour: num(process.env.BOOTSTRAP_LLM_PER_HOUR, 12),
+  bootstrapEnabled: process.env.BOOTSTRAP !== "0",
   alertNotify: (process.env.ALERT_NOTIFY ?? "osascript") as "osascript" | "none",
 };
