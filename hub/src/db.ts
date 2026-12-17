@@ -1,6 +1,7 @@
 import Database from "better-sqlite3";
 import fs from "node:fs";
 import path from "node:path";
+import { ACTIVITY_SCHEMA, ActivityStore } from "./activity/store.js";
 
 export type TaskStatus = "open" | "done" | "dropped";
 
@@ -189,15 +190,21 @@ export interface Alert {
 }
 
 export function openDb(file: string) {
-  if (file !== ":memory:") fs.mkdirSync(path.dirname(file), { recursive: true });
+  if (file !== ":memory:") fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const db = new Database(file);
   db.pragma("journal_mode = WAL");
+  // Deleted rows are overwritten on disk, so "delete today" really deletes it.
+  db.pragma("secure_delete = ON");
   db.exec(SCHEMA);
+  db.exec(ACTIVITY_SCHEMA);
   return new Store(db);
 }
 
 export class Store {
-  constructor(readonly db: Database.Database) {}
+  readonly activity: ActivityStore;
+  constructor(readonly db: Database.Database) {
+    this.activity = new ActivityStore(db);
+  }
 
   addEvent(e: CaptureEvent): number {
     const r = this.db
@@ -435,6 +442,14 @@ export class Store {
     this.db
       .prepare(`UPDATE alerts SET seen_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE dedupe_key=? AND seen_at IS NULL`)
       .run(dedupeKey);
+  }
+
+  /** Marks nudges and questions seen once they are stale, so a held-back one never pops up late. */
+  expireAlerts(kinds: string[], beforeIso: string) {
+    const stmt = this.db.prepare(
+      `UPDATE alerts SET seen_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE kind=? AND seen_at IS NULL AND created_at < ?`,
+    );
+    for (const k of kinds) stmt.run(k, beforeIso);
   }
 
   getTask(id: number): Task | null {

@@ -1,5 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
+import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import type { CaptureEvent } from "../db.js";
 import { config } from "../config.js";
 import { TRIAGE_SYSTEM, TriageResult, triageEvent, triageUserMessage } from "./triage.js";
@@ -10,6 +11,8 @@ export interface Llm {
   name: string;
   triage(event: CaptureEvent, nowIso: string): Promise<TriageResult | null>;
   plan(input: PlanInput): Promise<string>;
+  /** Any small structured job (e.g. guessing what Scott is doing). Runs behind urgent work. */
+  json<T>(system: string, user: string, schema: z.ZodType<T>): Promise<T | null>;
 }
 
 /** Claude through the Anthropic API (needs ANTHROPIC_API_KEY or `ant auth login`). */
@@ -18,6 +21,18 @@ export function anthropicLlm(client: Anthropic, triageModel: string, planModel: 
     name: `anthropic (${triageModel} / ${planModel})`,
     triage: (event, nowIso) => triageEvent(client, triageModel, event, nowIso),
     plan: (input) => writeMorningPlan(client, planModel, input),
+    async json(system, user, schema) {
+      const response = await client.messages.parse({
+        model: triageModel,
+        max_tokens: 2000,
+        system,
+        messages: [{ role: "user", content: user }],
+        output_config: { format: zodOutputFormat(schema as z.ZodType<unknown> as never) },
+      });
+      if (response.stop_reason === "refusal") return null;
+      const parsed = schema.safeParse(response.parsed_output);
+      return parsed.success ? parsed.data : null;
+    },
   };
 }
 
@@ -91,6 +106,15 @@ export function ollamaLlm(baseUrl: string, triageModel: string, planModel: strin
       return parsed.success ? parsed.data : null;
     },
     plan: (input) => chat(planModel, PLAN_SYSTEM, buildPlanPrompt(input), undefined, 600, "urgent"),
+    async json(system, user, schema) {
+      const raw = await chat(triageModel, system, user, z.toJSONSchema(schema), 400);
+      try {
+        const parsed = schema.safeParse(JSON.parse(raw));
+        return parsed.success ? parsed.data : null;
+      } catch {
+        return null;
+      }
+    },
   };
 }
 

@@ -14,6 +14,8 @@ Rules:
 - Plan around the fixed Schedule. A meeting or lecture is never a must-do unless it needs preparation;
   mention its time when it limits when work can happen.
 - If "Needs attention" lists anything, put it first under HEADS UP, one line each, with what to do.
+- If an activity section is given, use it to size work blocks (match the longest focus they
+  actually managed) and name the one site or app to avoid today, without judgement.
 - Short sentences, no guilt, no streaks, no emoji. Under 220 words.
 - Write dates and times in plain words in the student's time zone, like "Mon 14 Dec, 5pm".
 Use exactly this layout, with no other headings, tables or bold text
@@ -41,6 +43,9 @@ export interface PlanInput {
   attention?: string[];
   /** Drive files touched or shared this week. */
   recentFiles?: string[];
+  /** Screen time, focus and the current best guess, prebuilt in local time. */
+  activitySummary?: string[];
+  activityLabel?: string;
 }
 
 /** "Sun 13 Dec, 3:05pm" in the student's time zone, so small models never convert UTC themselves. */
@@ -76,6 +81,7 @@ export function buildPlanPrompt(input: PlanInput): string {
     "Recent activity on the laptop:",
     ...(input.recentActivity.length ? input.recentActivity.map((a) => `- ${a}`) : ["- none"]),
     ...section("Recently touched files", input.recentFiles),
+    ...section(input.activityLabel ?? "Activity today", input.activitySummary),
   ].join("\n");
 }
 

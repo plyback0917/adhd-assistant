@@ -1,13 +1,20 @@
 import { localTimezone } from "./tz.js";
 
 const num = (v: string | undefined, d: number) => (v === undefined || v === "" ? d : Number(v));
+const list = (v: string | undefined, d: string[]) =>
+  v === undefined ? d : v.split(",").map((s) => s.trim()).filter(Boolean);
 
 // All settings come from environment variables so nothing secret lives in the repo.
 export const config = {
   port: Number(process.env.PORT ?? 8787),
+  // 127.0.0.1 keeps the hub on this Mac. The iPhone reaches it through `tailscale serve` (see README).
+  host: process.env.HUB_HOST ?? "127.0.0.1",
   dbPath: process.env.HUB_DB_PATH ?? "./data/hub.sqlite",
   // Shared secret the Mac and iPhone apps send as a Bearer token.
   hubToken: process.env.HUB_TOKEN ?? "",
+  // Separate token for iPhone Shortcuts: it can only report phone events and pause capture,
+  // never read anything back.
+  phoneToken: process.env.PHONE_TOKEN ?? "",
   // Private QMplus (Moodle) calendar export link: Calendar > Export calendar > Get URL address.
   moodleIcalUrl: process.env.MOODLE_ICAL_URL ?? "",
   moodlePollMinutes: Number(process.env.MOODLE_POLL_MINUTES ?? 120),
@@ -36,5 +43,37 @@ export const config = {
     .map((s) => s.trim().toLowerCase())
     .filter(Boolean),
   // "osascript" shows a macOS notification for each new alert; "none" only lists them in the menu.
+  // Always-on tracking: privacy, retention and how hard the laptop works.
+  excludedApps: list(process.env.EXCLUDED_APPS, ["1Password", "Bitwarden", "Keychain Access", "Passwords", "LastPass", "Dashlane"]),
+  excludedWindowWords: list(process.env.EXCLUDED_WINDOW_WORDS, [
+    "Private Browsing",
+    "Incognito",
+    "bank",
+    "Monzo",
+    "Revolut",
+    "PayPal",
+    "password",
+  ]),
+  excludedDomains: list(process.env.EXCLUDED_DOMAINS, [
+    "monzo.com",
+    "revolut.com",
+    "paypal.com",
+    "hsbc.co.uk",
+    "barclays.co.uk",
+    "lloydsbank.com",
+    "natwest.com",
+    "santander.co.uk",
+    "nhs.uk",
+  ]),
+  // Raw screen text and speech are deleted after this many hours; the timeline after this many days.
+  rawRetentionHours: num(process.env.RAW_RETENTION_HOURS, 48),
+  activityRetentionDays: num(process.env.ACTIVITY_RETENTION_DAYS, 30),
+  dailySummaryHour: num(process.env.DAILY_SUMMARY_HOUR, 21),
+  // Guessing what Scott is doing: the local model runs at most this often, and only when something changed.
+  guessEveryMinutes: num(process.env.GUESS_EVERY_MINUTES, 5),
+  // Below this confidence the assistant asks a yes/no question instead of acting on its guess.
+  guessAskBelow: num(process.env.GUESS_ASK_BELOW, 0.6),
+  // Speech: only Scott's own voice is kept unless this is set to 1.
+  speechKeepOthers: process.env.SPEECH_KEEP_OTHERS === "1",
   alertNotify: (process.env.ALERT_NOTIFY ?? "osascript") as "osascript" | "none",
 };
