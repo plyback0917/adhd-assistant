@@ -18,7 +18,7 @@ const PLAN = `TODAY
 CAN WAIT
 - Week 11 Databases slides: the lab is Thursday.
 - Library book renewal: due next week.`;
-const { app } = buildServer(
+const { app, breakdowns, focus } = buildServer(
   store,
   { name: "demo", triage: async () => null, plan: async () => PLAN, json: async () => null },
   {},
@@ -51,4 +51,8 @@ const spans = [
 store.activity.addSpans("mac", spans as never, now);
 store.activity.addGuess({ at: at(-5), activity: "writing the algorithms coursework", intent: null, category: "study", task_id: cw, confidence: 0.82, evidence: [], question: null, source: "rules", fingerprint: null });
 store.activity.addGuess({ at: at(-130), activity: "reading Databases slides for this week's lab", intent: null, category: "study", task_id: null, confidence: 0.55, evidence: [], question: "were you reading Databases slides for this week's lab?", source: "model", fingerprint: null });
+// Step lists (rules only, instant) and a couple of things already done today.
+await breakdowns.tick().catch(() => {});
+focus.log({ at: at(-200), kind: "task", task_id: null, title: "Booked the dentist", session_id: null });
+focus.log({ at: at(-90), kind: "note", task_id: cw, title: "Stated the loop invariant for 3b", session_id: null });
 await app.listen({ port: 8799, host: "127.0.0.1" });

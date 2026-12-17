@@ -1,4 +1,5 @@
 import { cap, catColor, catLabel, dur, esc, hm, shortDay, sureness } from "../util.js";
+import { alertsCard, planCard } from "./now.js";
 
 // The day as a bar and a list, plus every guess so you can confirm or correct it. No scores.
 
@@ -101,6 +102,7 @@ export function render(store) {
       <p class="muted small">Raw text and speech are kept ${store.today.capture?.retention?.raw_hours ?? 48} h, this timeline ${store.today.capture?.retention?.activity_days ?? 30} days. "Forget" deletes that stretch for good.</p>
     </div>
     <div class="col">
+      ${day === today ? todayCards(store) : ""}
       <section class="card" aria-label="Guesses to check">
         <h2>Is this right?</h2>
         ${open.length ? open.map(guessRow).join("") : `<p class="empty" style="margin:0">Nothing to check. I'll ask here when I'm unsure.</p>`}
@@ -110,6 +112,26 @@ export function render(store) {
       </section>` : ""}
     </div>
   </div>`;
+}
+
+/** Today only: the plan, every heads-up (Now shows just one) and what got done. */
+function todayCards(store) {
+  const t = store.today;
+  const h = store.hidden;
+  const alerts = t.alerts.items.filter((a) => !h.alerts.has(a.id));
+  const done = t.done_today ?? [];
+  return `${planCard(t, h)}
+    ${alerts.length ? alertsCard(alerts, t.alerts.more) : ""}
+    <section class="card" aria-label="Done today" id="done-today">
+      <h2>Done today</h2>
+      ${
+        done.length
+          ? `<ul class="list done-list">${done
+              .map((d) => `<li><span class="when">${hm(d.at)}</span><svg class="tick" viewBox="0 0 14 14" aria-hidden="true"><path d="M2.5 7.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span>${esc(cap(d.title))}</span></li>`)
+              .join("")}</ul>`
+          : `<p class="empty" style="margin:0">Steps and tasks you finish show up here. Small ones count.</p>`
+      }
+    </section>`;
 }
 
 function row(r) {

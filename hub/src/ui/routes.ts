@@ -30,7 +30,7 @@ export interface UiDeps {
 }
 
 /** Alert kinds the app shows elsewhere (questions) or that are only for notifications. */
-const HIDDEN_ALERT_KINDS = new Set(["guess", "leave"]);
+const HIDDEN_ALERT_KINDS = new Set(["guess", "leave", "checkin"]);
 const minutesBetween = (a: string | number, b: string | number) => Math.max(0, Math.round((Date.parse(String(b)) - Date.parse(String(a))) / 60_000));
 
 /**

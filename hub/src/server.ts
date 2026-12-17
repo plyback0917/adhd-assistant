@@ -39,6 +39,7 @@ import { FocusStore } from "./focus/store.js";
 import { focusPolicy } from "./focus/policy.js";
 import { registerFocusRoutes } from "./focus/routes.js";
 import { checkTransitions } from "./focus/transitions.js";
+import { checkCheckins } from "./focus/checkins.js";
 import { type Embedder, ollamaEmbedder } from "./memory/embed.js";
 import { MemoryWorker } from "./memory/distill.js";
 import { registerMemoryRoutes } from "./memory/routes.js";
@@ -603,7 +604,7 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
   const minuteCheck = async () => {
     const t = now();
     const tz = config.timezone;
-    store.expireAlerts(["nudge", "nudge-late", "guess"], new Date(t.getTime() - 30 * 60_000).toISOString());
+    store.expireAlerts(["nudge", "nudge-late", "guess", "checkin", "leave"], new Date(t.getTime() - 30 * 60_000).toISOString());
     checkReminders(store.phone, alerts, t);
     try {
       hygiene.tick(t);
@@ -611,6 +612,7 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
       app.log.error({ err }, "task clean-up failed");
     }
     checkTransitions(store, alerts, t, tz);
+    checkCheckins(focus, alerts, t);
     // Nudges about drifting make no sense inside a focus block he started himself.
     if (policy.protectedSession(t) === null) checkNudges(store, alerts, t, tz, config.universityDomains);
     checkDailySummary(store, alerts, t, tz, config.dailySummaryHour, config.universityDomains);
