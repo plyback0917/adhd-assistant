@@ -56,15 +56,28 @@ function focusCard(t, hidden) {
   const where = r
     ? [r.document && r.location ? `${r.document}, ${r.location}` : r.location || r.document, r.progress].filter(Boolean).join(". ")
     : "";
-  const step = f.first_step || (r?.summary && !where ? r.summary : "");
+  const b = f.breakdown && f.breakdown.steps_total ? f.breakdown : null;
+  const s = b?.step ?? null;
+  const step = s ? "" : f.first_step || (r?.summary && !where ? r.summary : "");
   const why = { doing: "", plan: "First on today's plan", due: "Nearest deadline" }[f.why] ?? "";
-  // One filled button: reopen where you were if we can, else open the task's page, else mark it done.
+  const doneBtn = (filled) =>
+    `<button class="btn ${filled ? "primary" : "plain"}" type="button" data-action="task-done" data-id="${f.id}" data-key="done">Mark done</button>`;
+  // One filled button. With steps: opening the thing is the 2-minute starter, after that it's "Done step".
   let primary;
-  if (tabs.length) primary = `<button class="btn primary" type="button" data-action="resume" data-key="resume">Resume where I left off</button>`;
-  else if (f.url) primary = `<a class="btn primary" href="${esc(f.url)}" target="_blank" rel="noopener" style="text-decoration:none">Open it</a>`;
-  else primary = `<button class="btn primary" type="button" data-action="task-done" data-id="${f.id}" data-key="done">Mark done</button>`;
+  let open = "";
+  if (s && !b.all_done && !(s.starter && b.step_index === 1 && (tabs.length || f.url))) {
+    primary = `<button class="btn primary" type="button" data-action="step-done" data-id="${f.id}" data-n="${b.step_index}" data-key="step-done">Done step</button>`;
+    if (tabs.length) open = `<button class="btn plain" type="button" data-action="resume-tabs" data-key="resume">Reopen my tabs</button>`;
+    else if (f.url) open = `<a class="btn plain" href="${esc(f.url)}" target="_blank" rel="noopener" style="text-decoration:none">Open it</a>`;
+  } else if (b?.all_done) primary = doneBtn(true);
+  else if (tabs.length) primary = `<button class="btn primary" type="button" data-action="resume-tabs" data-id="${f.id}" data-starter="${s ? 1 : 0}" data-key="resume">Resume where I left off</button>`;
+  else if (f.url) primary = `<a class="btn primary" href="${esc(f.url)}" target="_blank" rel="noopener" data-action="open-starter" data-id="${f.id}" data-starter="${s ? 1 : 0}" style="text-decoration:none">Open it</a>`;
+  else primary = doneBtn(true);
   const secondary = [
-    tabs.length || f.url ? `<button class="btn plain" type="button" data-action="task-done" data-id="${f.id}" data-key="done">Mark done</button>` : "",
+    open,
+    s && !b.all_done && !s.atomic ? `<button class="btn plain" type="button" data-action="step-split" data-id="${f.id}" data-n="${b.step_index}" data-key="step-split">Too big</button>` : "",
+    s && !b.all_done ? `<button class="btn plain" type="button" data-action="step-stuck" data-id="${f.id}" data-key="step-stuck">Stuck</button>` : "",
+    !b && (tabs.length || f.url) ? doneBtn(false) : "",
     `<button class="btn plain" type="button" data-action="not-now" data-id="${f.id}" data-key="not-now">Not now</button>`,
   ].join("");
   return `<section class="card" aria-label="Focus" style="padding:22px">
@@ -72,12 +85,39 @@ function focusCard(t, hidden) {
     <div>
       <div class="eyebrow">Focus${why ? ` <span style="text-transform:none;letter-spacing:0;font-weight:500">· ${why}</span>` : ""}</div>
       <h1 class="focus-title">${esc(f.title)}</h1>
-      ${f.due_at ? `<div class="due">${esc(dueText(f.due_at, new Date(t.now)))}</div>` : ""}
+      ${f.due_at ? `<div class="due">${esc(dueText(f.due_at, new Date(t.now)))}${b?.start_by?.label ? ` · ${esc(b.start_by.label)}` : ""}</div>` : ""}
     </div>
+    ${s ? stepBlock(b, s) : b?.all_done ? `<div class="step"><div class="big">Every step is done. Mark it done when it's handed in.</div></div>` : ""}
     ${step ? `<div class="step"><div class="muted">Next small step</div><div class="big">${esc(cap(step))}</div></div>` : ""}
     ${where || r?.summary ? `<div><div style="font-weight:600;font-size:14px">Where you left off</div><div style="font-size:14px">${esc(where || r.summary)}${tabs.length ? ` · ${tabs.length} tab${tabs.length > 1 ? "s" : ""}` : ""}</div></div>` : ""}
+    ${b?.hint === "ask" ? `<div class="muted small">Might be quicker to ask someone: office hours or a course mate.</div>` : ""}
     <div class="row">${primary}${secondary}</div>
+    ${b ? allSteps(b, f.id) : ""}
   </section>`;
+}
+
+function stepBlock(b, s) {
+  const pct = Math.round((100 * b.steps_done) / b.steps_total);
+  return `<div class="step">
+      <div class="muted">Next small step · ${b.step_index} of ${b.steps_total} · about ${dur(s.minutes)}</div>
+      <div class="big">${esc(cap(s.text))}</div>
+      <div class="muted small" style="margin-top:6px">Done when: ${esc(s.done_when)}</div>
+      ${b.slot?.label ? `<div class="small" style="margin-top:4px;color:var(--amber, #D98A1E)">${esc(b.slot.label)}</div>` : ""}
+      <div class="progress" style="margin-top:10px" role="img" aria-label="${b.steps_done} of ${b.steps_total} steps done"><div style="width:${Math.max(2, pct)}%"></div></div>
+    </div>`;
+}
+
+function allSteps(b, id) {
+  const left = dur(b.estimate.buffered_left);
+  return `<details class="steps-all">
+      <summary class="muted small">All steps · about ${left} left, with a buffer${b.personalising ? " · tailoring to the brief" : ""}</summary>
+      <ol class="list" style="gap:4px;margin:8px 0 0 18px;padding:0">
+        ${b.steps.map((x) => `<li style="font-size:14px${x.done_at ? ";color:var(--muted, #888)" : ""}">${x.done_at ? "✓ " : ""}${esc(x.text)} <span class="muted small">${dur(x.minutes)}</span></li>`).join("")}
+      </ol>
+      ${b.materials.length ? `<div style="margin-top:10px;font-weight:600;font-size:14px">What you need</div><ul class="list" style="gap:2px;margin:4px 0 0 18px;padding:0">${b.materials.map((m) => `<li style="font-size:14px">${esc(m)}</li>`).join("")}</ul>` : ""}
+      ${b.done_criteria.length ? `<div style="margin-top:10px;font-weight:600;font-size:14px">Done means</div><ul class="list" style="gap:2px;margin:4px 0 0 18px;padding:0">${b.done_criteria.map((m) => `<li style="font-size:14px">${esc(m)}</li>`).join("")}</ul>` : ""}
+      <div style="margin-top:8px"><button class="btn plain small" type="button" data-action="task-done" data-id="${id}" style="padding-left:0">Mark whole task done</button></div>
+    </details>`;
 }
 
 function nextCard(t) {
@@ -227,10 +267,36 @@ export function onAction(action, el, ctx) {
       });
       return true;
     }
-    case "resume": {
+    case "resume-tabs": {
       const tabs = (store.today.focus?.resume?.context ?? []).filter((u) => /^https?:\/\//.test(u)).slice(0, 8);
       // Opening several windows only works straight from the click, so do it here.
       for (const u of tabs) window.open(u, "_blank", "noopener");
+      // Opening where you were is the 2-minute starter, so it counts as that step.
+      if (el.dataset.starter === "1") stepDone(ctx, id, 1);
+      return true;
+    }
+    case "open-starter":
+      // The link opens by itself (it's an <a>); this only ticks the starter step.
+      if (el.dataset.starter === "1") stepDone(ctx, id, 1);
+      return false;
+    case "step-done":
+      stepDone(ctx, id, Number(el.dataset.n));
+      return true;
+    case "step-split":
+    case "step-stuck": {
+      const split = action === "step-split";
+      ctx.act({
+        label: split ? "Split into smaller steps" : "Here's a smaller start",
+        apply: () => {},
+        send: () =>
+          api(split ? `/tasks/${id}/steps/${el.dataset.n}/split` : `/tasks/${id}/stuck`, {
+            method: "POST",
+            body: { rev: store.today.focus?.breakdown?.rev },
+          }).then((view) => {
+            if (store.today.focus?.id === id) store.today.focus.breakdown = view;
+          }),
+        revert: { send: () => api(`/tasks/${id}/breakdown/undo`, { method: "POST" }) },
+      });
       return true;
     }
     case "answer": {
@@ -279,6 +345,36 @@ export function onAction(action, el, ctx) {
       return true;
   }
   return false;
+}
+
+/** Ticks a step at once (the screen moves to the next one) with Undo, and tells the hub. */
+function stepDone(ctx, id, n) {
+  const { store, api } = ctx;
+  const b = store.today?.focus?.id === id ? store.today.focus.breakdown : null;
+  if (!b) return;
+  const before = structuredClone(b);
+  const rev = b.rev;
+  ctx.act({
+    label: "Step done",
+    apply: () => {
+      const s = b.steps[n - 1];
+      if (!s || s.done_at) return;
+      s.done_at = new Date().toISOString();
+      b.steps_done++;
+      const i = b.steps.findIndex((x) => !x.done_at);
+      b.all_done = i < 0;
+      b.step = i < 0 ? null : b.steps[i];
+      b.step_index = i < 0 ? b.steps.length : i + 1;
+      b.slot = null;
+    },
+    send: () => ctx.queue("POST", `/tasks/${id}/steps/${n}/done`, { rev }),
+    revert: {
+      local: () => {
+        if (store.today?.focus?.id === id) store.today.focus.breakdown = before;
+      },
+      send: () => api(`/tasks/${id}/steps/${n}/done`, { method: "DELETE" }),
+    },
+  });
 }
 
 function answerQuestion(ctx, id, answer) {

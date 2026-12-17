@@ -287,6 +287,20 @@ are distilled into memories that you keep.
   mentions them), `PATCH /memory/episodes/E12 {"pinned":true}` to keep one forever.
   `DELETE /activity` also forgets the memories in that range.
 
+## Task breakdown
+
+Every open task gets a short list of very small steps (`hub/src/breakdown`). It is built around where ADHD gets in the way, not around generic productivity advice:
+
+- **Starting.** Step 1 is always a 2-minute starter that needs no decision ("Open the brief and highlight the word count"). Opening the task's page or your old tabs counts as that step. "Stuck" puts an even smaller start in front; after a few, it suggests asking someone.
+- **Time blindness.** Each step has minutes (5 to 25, never more). The total is padded 1.5x to 2.25x for the planning fallacy, and a "Start by" day is worked out backwards from the deadline using the free gaps in your calendar (at most 90 min of task work a day). The Now card says when the next step fits ("You have 52 min before Databases lecture. This fits.").
+- **Working memory.** One visible next step, "Done when" for each, and every finished step writes a resume point ("Step 3 of 9: ...").
+- **Vague tasks.** Word count, format, referencing style, hand-in route and weighting are pulled from the brief by rules and shown as "Done means"; "What you need" lists the links and files.
+- **Energy.** Steps are tagged high or low focus; high-focus steps are suggested for 10am to 1pm, low ones for other gaps.
+
+Templates by task type (essay/report, problem sheet, quiz, reading, exam revision, presentation, admin, other) give a step list instantly with no model. When a task has a brief (`tasks.details`, filled by the QMplus reader), the local model rewrites the steps to name the real document and question: one background call per task, only when the Mac is idle (or the task is due within 48 hours or was asked for), at most 6 an hour (2 while you use the Mac), never on low battery. Anything it writes with a number that isn't in the brief is thrown away, and if it fails the template stays.
+
+Routes: `GET /tasks/:id/breakdown`, `POST|DELETE /tasks/:id/steps/:n/done`, `POST /tasks/:id/steps/:n/split` ("Too big"), `POST /tasks/:id/stuck`, `POST /tasks/:id/breakdown/undo`, `POST /tasks/:id/breakdown/refresh`. Other parts of the hub call `requestBreakdown(taskId)` from `hub/src/breakdown/index.ts`. Settings: `BREAKDOWN_MODEL=0` (rules only), `BREAKDOWN_MAX_PER_HOUR`, `BREAKDOWN_DAILY_MINUTES`, `BREAKDOWN_DAY_START`/`_END`, `BREAKDOWN_HIGH_FOCUS=10-13`.
+
 ## Privacy
 
 - Everything stays on this Mac: Screenpipe, the hub and the model all run locally. The hub listens on 127.0.0.1 only.

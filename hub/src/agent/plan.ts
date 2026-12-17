@@ -7,7 +7,7 @@ Rules:
 - Be concrete: name the real course, document, person, time and progress numbers you are given.
   Never give generic advice ("break it into steps") without the actual steps for this task.
 - For each must-do, give the very first physical step and, if a resume point exists,
-  say exactly where they left off.
+  say exactly where they left off. If a task lists a next step, use it as its First step, word for word.
 - Name one thing that can safely be dropped or moved today.
 - Use only the tasks and activity given below. Never invent files, messages, courses,
   progress or deadlines that are not listed. If there are few tasks, the plan is short.
@@ -35,7 +35,7 @@ CAN WAIT
 export interface PlanInput {
   now: string;
   timezone: string;
-  tasks: Array<Task & { resume: ResumePoint | null }>;
+  tasks: Array<Task & { resume: ResumePoint | null; next_step?: { text: string; minutes: number; index: number; total: number } | null }>;
   recentActivity: string[];
   /** Calendar for today and tomorrow, already in local time. */
   schedule?: string[];
@@ -66,7 +66,8 @@ export function buildPlanPrompt(input: PlanInput): string {
       ? ` | left off: ${t.resume.location ?? "?"} in ${t.resume.document ?? t.resume.app ?? "?"}` +
         `${t.resume.progress ? `, progress ${t.resume.progress}` : ""} (${t.resume.summary})`
       : "";
-    return `- [${t.id}] ${t.title} (${due})${resume}`;
+    const step = t.next_step ? ` | next step (${t.next_step.index} of ${t.next_step.total}, ~${t.next_step.minutes} min): ${t.next_step.text}` : "";
+    return `- [${t.id}] ${t.title} (${due})${resume}${step}`;
   });
   const section = (title: string, items: string[] | undefined) =>
     items && items.length ? ["", `${title}:`, ...items.map((a) => `- ${a}`)] : [];

@@ -167,7 +167,7 @@ export async function searchMemory(
   let mode: "hybrid" | "fts" = "fts";
   if (embedder && embedder.available() && (parsed.terms.length || parsed.entities.length)) {
     try {
-      const [qv] = await embedder.embed([q], "query", 1500);
+      const [qv] = await embedder.embed([q], "query", 4000);
       const scored = store.memory
         .embeddedDocs(embedder.model, from ?? undefined, to ?? undefined)
         .map((d) => ({ id: d.id, s: dot(qv, decode(d.embedding)) }))

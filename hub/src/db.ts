@@ -206,10 +206,15 @@ export function openDb(file: string) {
   db.exec(MEMORY_SCHEMA);
   db.exec(BOOTSTRAP_SCHEMA);
   db.exec(PHONE_SCHEMA);
-  // Added later; other branches add the same column the same way, so check before altering.
-  const cols = db.prepare(`PRAGMA table_info(tasks)`).all() as Array<{ name: string }>;
-  if (!cols.some((c) => c.name === "details")) db.exec(`ALTER TABLE tasks ADD COLUMN details TEXT`);
+  // Added later; other branches add the same column, so it is guarded.
+  ensureColumn(db, "tasks", "details", "TEXT");
   return new Store(db);
+}
+
+/** Adds a column only if it is missing, so the migration is safe to run on every start. */
+export function ensureColumn(db: Database.Database, table: string, column: string, decl: string): void {
+  const cols = db.pragma(`table_info(${table})`) as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`);
 }
 
 export class Store {
@@ -253,6 +258,7 @@ export class Store {
     /** Left unchanged when not given. */
     details?: string | null;
   }): number {
+    const details = t.details == null ? null : t.details.slice(0, 6000);
     if (t.source_ref) {
       const existing = this.db.prepare(`SELECT id FROM tasks WHERE source_ref = ?`).get(t.source_ref) as
         | { id: number }
@@ -260,11 +266,10 @@ export class Store {
       if (existing) {
         this.db
           .prepare(
-            `UPDATE tasks SET title=@title, due_at=@due_at, notes=@notes, url=@url,
-             details=COALESCE(@details, details),
+            `UPDATE tasks SET title=@title, due_at=@due_at, notes=@notes, url=@url, details=COALESCE(@details, details),
              updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=@id`,
           )
-          .run({ notes: null, url: null, details: null, ...t, id: existing.id });
+          .run({ notes: null, url: null, ...t, details, id: existing.id });
         return existing.id;
       }
     }
@@ -273,7 +278,7 @@ export class Store {
         `INSERT INTO tasks (title, due_at, source, source_ref, notes, url, details)
          VALUES (@title, @due_at, @source, @source_ref, @notes, @url, @details)`,
       )
-      .run({ notes: null, url: null, details: null, ...t });
+      .run({ notes: null, url: null, ...t, details });
     return Number(r.lastInsertRowid);
   }
 
@@ -322,6 +327,10 @@ export class Store {
       )
       .run({ ...p, context: JSON.stringify(p.context) });
     return Number(r.lastInsertRowid);
+  }
+
+  deleteResumePoint(id: number) {
+    this.db.prepare(`DELETE FROM resume_points WHERE id=?`).run(id);
   }
 
   getState(key: string): string | null {

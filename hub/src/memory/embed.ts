@@ -64,8 +64,8 @@ export function ollamaEmbedder(baseUrl: string, model: string, dims: number, fet
             model,
             input: texts.map((t) => prefix[mode] + t.slice(0, 2000)),
             truncate: true,
-            // Small model; unload soon so the RAM goes back to the chat model.
-            keep_alive: "1m",
+            // Small model (~300 MB). Kept a little longer after a question so follow-ups are quick.
+            keep_alive: mode === "query" ? "10m" : "1m",
           }),
           signal: AbortSignal.timeout(timeoutMs),
         });
@@ -74,7 +74,10 @@ export function ollamaEmbedder(baseUrl: string, model: string, dims: number, fet
         if (!body.embeddings || body.embeddings.length !== texts.length) throw new Error("bad embed response");
         return body.embeddings.map((v) => normalise(v, dims));
       } catch (err) {
-        brokenUntil = Date.now() + 10 * 60_000;
+        // A quick query timing out while the model loads next to the chat model is normal:
+        // fall back to keywords this once, and pause only on real failures.
+        const timedOut = (err as Error).name === "TimeoutError" || (err as Error).name === "AbortError";
+        if (!(timedOut && mode === "query")) brokenUntil = Date.now() + (timedOut ? 2 : 10) * 60_000;
         throw err;
       }
     },

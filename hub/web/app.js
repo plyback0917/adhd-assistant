@@ -2,6 +2,7 @@ import { esc, setTimeZone } from "./util.js";
 import * as now from "./screens/now.js";
 import * as day from "./screens/day.js";
 import * as privacy from "./screens/privacy.js";
+import * as memory from "./screens/memory.js";
 
 // ---------- talking to the hub ----------
 
@@ -204,6 +205,7 @@ export function reportError(err) {
 const tabs = [
   { id: "now", label: "Now", screen: now },
   { id: "day", label: "Day", screen: day },
+  { id: "memory", label: "Memory", screen: memory },
   { id: "privacy", label: "Privacy", screen: privacy },
 ];
 

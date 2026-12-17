@@ -131,3 +131,6 @@ input[type=text], select { font: inherit; padding: 8px 10px; border-radius: 8px;
 @media (prefers-reduced-motion: no-preference) {
   .bar > div, .progress > div { transition: width 0.6s ease; }
 }
+
+/* Label for screen readers only. */
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
