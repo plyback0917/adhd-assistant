@@ -109,30 +109,30 @@ final class ActivityTracker {
         self.hub = hub
         let ws = NSWorkspace.shared.notificationCenter
         ws.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.sample() }
+            Task { @MainActor [weak self] in self?.sample() }
         }
         ws.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.sleptAt = Date(); self?.stopTimer() }
+            Task { @MainActor [weak self] in self?.sleptAt = Date(); self?.stopTimer() }
         }
         ws.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.woke(kind: "asleep", since: \.sleptAt) }
+            Task { @MainActor [weak self] in self?.woke(kind: "asleep", since: \.sleptAt) }
         }
         ws.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.stopTimer() }
+            Task { @MainActor [weak self] in self?.stopTimer() }
         }
         ws.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.startTimer(interval: 5) }
+            Task { @MainActor [weak self] in self?.startTimer(interval: 5) }
         }
         let dist = DistributedNotificationCenter.default()
         dist.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.lockedAt = Date(); self?.stopTimer() }
+            Task { @MainActor [weak self] in self?.lockedAt = Date(); self?.stopTimer() }
         }
         dist.addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.woke(kind: "locked", since: \.lockedAt) }
+            Task { @MainActor [weak self] in self?.woke(kind: "locked", since: \.lockedAt) }
         }
         startTimer(interval: 5)
         flushTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
-            Task { @MainActor in await self?.flush() }
+            Task { @MainActor [weak self] in await self?.flush() }
         }
         flushTimer?.tolerance = 5
         sample()
@@ -159,7 +159,7 @@ final class ActivityTracker {
         if let t = timer, t.timeInterval == interval { return }
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.sample() }
+            Task { @MainActor [weak self] in self?.sample() }
         }
         timer?.tolerance = interval / 5
     }
