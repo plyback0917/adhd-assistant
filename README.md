@@ -92,6 +92,27 @@ between 23:00 and 07:00 only travel and security alerts pop up. They only fire w
 Capture runs every 60 seconds. Password managers, banking and private browser windows are
 skipped by default; edit the lists in Settings. Pause from the menu bar at any time.
 
+## The main app
+
+Click the menu-bar icon, then **Open Assistant**. The window is the hub's web app
+(`http://127.0.0.1:8787/app/`), the same screens the iPhone uses:
+
+- **Now**: the time, what it thinks you're doing, one focus task with its next small step and
+  where you left off, how long until the next event, one yes/no question when it's unsure,
+  today's plan, heads-up alerts and a neutral "day so far" bar.
+- **Day**: the day as a list, with each guess to confirm or correct, and Forget on any row.
+- **Privacy**: pause, forget, what is kept and for how long, how apps and sites are sorted,
+  places and connected accounts.
+
+Every tap works at once and can be undone for 6 seconds; there are no "are you sure" dialogs.
+Forgetting waits those 6 seconds before deleting. Keys: Cmd-1/2/3 switch screens, Y and N
+answer the question, R refreshes, Cmd-Z undoes.
+
+The screens read `GET /today`, which answers from the database without calling the model. The
+plan is written in the background (`POST /plan/refresh`, or by itself the first time the app is
+opened after 6am) and stored, so it shows instantly afterwards. To try the app with made-up data:
+`cd hub && npx tsx scripts/demo-ui.ts`, then open `http://127.0.0.1:8799/app/#token=demo`.
+
 ## Always-on tracking
 
 The assistant watches what you do, see, say and where you go, so it can work out what you're

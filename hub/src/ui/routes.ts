@@ -1,0 +1,219 @@
+import fs from "node:fs";
+import { fileURLToPath } from "node:url";
+import fastifyStatic from "@fastify/static";
+import type { FastifyInstance } from "fastify";
+import { config } from "../config.js";
+import type { Store } from "../db.js";
+import { captureState } from "../activity/routes.js";
+import { daySummary } from "../activity/nudges.js";
+import { buildTimeline } from "../activity/timeline.js";
+import { dayBounds, dayIn, minutesIn } from "../tz.js";
+import { type PlanStore, type StoredPlan, parsePlan } from "./plan.js";
+
+export interface UiDeps {
+  store: Store;
+  plans: PlanStore;
+  now: () => Date;
+  /** Starts writing a plan in the background (shared with any plan already being written). */
+  refreshPlan: (force: boolean) => void;
+  planRunning: () => boolean;
+}
+
+/** Alert kinds the app shows elsewhere (questions) or that are only for notifications. */
+const HIDDEN_ALERT_KINDS = new Set(["guess"]);
+const minutesBetween = (a: string | number, b: string | number) => Math.max(0, Math.round((Date.parse(String(b)) - Date.parse(String(a))) / 60_000));
+
+/**
+ * Everything the main screen needs in one call, read from the database only: no model call,
+ * so it answers instantly and can be polled. The plan is the last one stored; when today has
+ * none yet, one is started in the background and shows up on a later poll.
+ */
+export function buildToday(deps: UiDeps, skip: ReadonlySet<number> = new Set()) {
+  const { store, plans, now } = deps;
+  const t = now();
+  const tz = config.timezone;
+  const day = dayIn(t, tz);
+  const a = store.activity;
+  const tasks = store.openTasks();
+
+  // What is happening now: the latest Mac session if it is fresh, and the model's latest guess.
+  const last = a.lastSession("mac");
+  const fresh = last && Date.parse(last.ended_at) > t.getTime() - 3 * 60_000 ? last : null;
+  let current = null as null | {
+    app: string | null;
+    title: string | null;
+    domain: string | null;
+    started_at: string;
+    minutes: number;
+    category: string | null;
+  };
+  if (fresh) {
+    const from = new Date(t.getTime() - 3 * 3600_000).toISOString();
+    const tl = buildTimeline(a.sessionsBetween(from, t.toISOString()), from, t.toISOString(), a.categoryRules(), config.universityDomains);
+    const entry = tl.at(-1);
+    // Count back through neighbouring entries in the same app, so a tab switch doesn't reset the clock.
+    let started = entry?.started_at ?? fresh.started_at;
+    for (let i = tl.length - 2; i >= 0 && entry; i--) {
+      if (tl[i].app !== entry.app || tl[i].kind === "untracked") break;
+      started = tl[i].started_at;
+    }
+    current = {
+      app: fresh.app,
+      title: fresh.title,
+      domain: fresh.domain,
+      started_at: started,
+      minutes: minutesBetween(started, t.toISOString()),
+      category: entry?.category ?? null,
+    };
+  }
+  const latest = a.latestGuess();
+  const guess = latest && t.getTime() - Date.parse(latest.at) < 30 * 60_000 ? latest : null;
+
+  // The stored plan, made into lists.
+  let plan: StoredPlan | null = null;
+  const stored = plans.latest(day);
+  if (stored) plan = { ...stored, ...parsePlan(stored.text, tasks) };
+  if (!stored && !deps.planRunning() && minutesIn(t, tz) >= 6 * 60) deps.refreshPlan(false);
+
+  // One focus task: what it saw you working on, else the plan's first must-do, else the nearest deadline.
+  // Tasks set aside with "Not now" are left out of the focus choice (they stay in the plan).
+  const open = new Map(tasks.filter((x) => !skip.has(x.id)).map((x) => [x.id, x]));
+  let focusId: number | null = null;
+  let focusWhy: "doing" | "plan" | "due" | null = null;
+  if (guess?.task_id && open.has(guess.task_id) && guess.confidence >= config.guessAskBelow) {
+    focusId = guess.task_id;
+    focusWhy = "doing";
+  } else {
+    const fromPlan = plan?.today.find((i) => i.task_id && open.has(i.task_id));
+    if (fromPlan) {
+      focusId = fromPlan.task_id;
+      focusWhy = "plan";
+    } else {
+      // Deadlines more than a week gone are probably stale (old imports), so they never become the focus.
+      const staleBefore = t.getTime() - 7 * 86400_000;
+      const due = [...open.values()].filter((x) => x.due_at && Date.parse(x.due_at) >= staleBefore).sort((x, y) => Date.parse(x.due_at!) - Date.parse(y.due_at!))[0];
+      if (due) {
+        focusId = due.id;
+        focusWhy = "due";
+      }
+    }
+  }
+  const focusTask = focusId ? open.get(focusId)! : null;
+  const focusPlan = focusId ? plan?.today.find((i) => i.task_id === focusId) : undefined;
+  const focus = focusTask
+    ? {
+        ...focusTask,
+        why: focusWhy,
+        first_step: focusPlan?.first_step ?? null,
+        resume: store.latestResumePoint(focusTask.id),
+        minutes_left: focusTask.due_at ? minutesBetween(t.toISOString(), focusTask.due_at) : null,
+      }
+    : null;
+
+  // The next timed calendar event in the coming 24 hours, and anything on right now.
+  const events = store.eventsBetween(t.toISOString(), new Date(t.getTime() + 24 * 3600_000).toISOString(), 30).filter((e) => !e.all_day);
+  const shape = (e: (typeof events)[number]) => ({
+    title: e.title,
+    starts_at: e.starts_at,
+    ends_at: e.ends_at,
+    location: e.location,
+    url: e.url,
+    minutes_until: minutesBetween(t.toISOString(), e.starts_at!),
+  });
+  const nowOn = events.find((e) => Date.parse(e.starts_at!) <= t.getTime());
+  const upcoming = events.find((e) => Date.parse(e.starts_at!) > t.getTime());
+
+  const unseen = store.listAlerts(true, 50).filter((x) => !HIDDEN_ALERT_KINDS.has(x.kind));
+
+  // Guesses that asked a question today and have no answer yet, newest first.
+  const [from, to] = dayBounds(day, tz);
+  const questions = a
+    .guessesBetween(from, to)
+    .filter((g) => g.question && !g.answer)
+    .reverse()
+    .slice(0, 3)
+    .map((g) => ({ id: g.id, at: g.at, question: g.question, activity: g.activity, confidence: g.confidence }));
+
+  const summary = daySummary(store, day, tz, t, config.universityDomains);
+
+  return {
+    now: t.toISOString(),
+    day,
+    timezone: tz,
+    capture: captureState(store, t),
+    current,
+    guess: guess && {
+      id: guess.id,
+      at: guess.at,
+      activity: guess.activity,
+      intent: guess.intent,
+      category: guess.category,
+      task_id: guess.task_id,
+      confidence: guess.confidence,
+    },
+    focus,
+    now_on: nowOn ? shape(nowOn) : null,
+    next: upcoming ? shape(upcoming) : null,
+    plan,
+    plan_running: deps.planRunning(),
+    alerts: { items: unseen.slice(0, 5), more: Math.max(0, unseen.length - 5) },
+    questions,
+    can_wait_count: plan?.can_wait.length ?? 0,
+    day_so_far: {
+      active_s: summary.active_s,
+      focus_s: summary.focus_s,
+      by_category: summary.by_category.slice(0, 6),
+    },
+  };
+}
+
+export function registerUiRoutes(app: FastifyInstance, deps: UiDeps) {
+  const { store } = deps;
+  const id = (req: { params: unknown }) => Number((req.params as { id: string }).id);
+
+  // ?skip=3,7 leaves those tasks out of the focus choice ("Not now" in the app).
+  app.get("/today", async (req) => {
+    const skip = String((req.query as { skip?: string }).skip ?? "")
+      .split(",")
+      .map(Number)
+      .filter((n) => Number.isInteger(n) && n > 0);
+    return buildToday(deps, new Set(skip));
+  });
+
+  // Write a new plan in the background; the app shows it on its next /today poll.
+  app.post("/plan/refresh", async () => {
+    deps.refreshPlan(true);
+    return { started: true };
+  });
+
+  // Undo for the app's one-tap actions.
+  app.post("/tasks/:id/reopen", async (req, reply) => {
+    if (!store.getTask(id(req))) return reply.code(404).send({ error: "no such task" });
+    store.setTaskStatus(id(req), "open");
+    return { ok: true };
+  });
+  app.post("/alerts/:id/unseen", async (req) => {
+    store.markAlertUnseen(id(req));
+    return { ok: true };
+  });
+  app.delete("/guesses/:id/answer", async (req, reply) => {
+    if (!store.activity.getGuess(id(req))) return reply.code(404).send({ error: "no such guess" });
+    store.activity.unanswerGuess(id(req));
+    return { ok: true };
+  });
+}
+
+/** Serves the web app (hub/web) at /app/. */
+export function registerWebApp(app: FastifyInstance, root = fileURLToPath(new URL("../../web/", import.meta.url))) {
+  if (!fs.existsSync(root)) return;
+  // no-cache: the browser checks for a newer copy each time, so an update shows up on the next load
+  // (and the iPhone's service worker, sw.js, is never stuck on an old version).
+  app.register(fastifyStatic, {
+    root,
+    prefix: "/app/",
+    index: ["index.html"],
+    cacheControl: false,
+    setHeaders: (res) => res.header("Cache-Control", "no-cache"),
+  });
+  app.get("/app", async (_req, reply) => reply.redirect("/app/"));
+}

@@ -1,0 +1,364 @@
+import { esc, setTimeZone } from "./util.js";
+import * as now from "./screens/now.js";
+import * as day from "./screens/day.js";
+import * as privacy from "./screens/privacy.js";
+
+// ---------- talking to the hub ----------
+
+// A token in the link (#token=…) is saved once and removed from the address bar.
+const hash = new URLSearchParams(location.hash.slice(1));
+if (hash.get("token")) {
+  localStorage.setItem("hub.token", hash.get("token"));
+  history.replaceState(null, "", location.pathname + location.search);
+}
+
+export class HubError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+/** Calls the hub with the saved token. `body` is sent as JSON. */
+export async function api(path, { method = "GET", body } = {}) {
+  const headers = {};
+  const token = localStorage.getItem("hub.token");
+  if (token) headers.authorization = `Bearer ${token}`;
+  if (body !== undefined) headers["content-type"] = "application/json";
+  const res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  if (!res.ok) throw new HubError(res.status, (await res.text().catch(() => "")) || res.statusText);
+  const type = res.headers.get("content-type") || "";
+  return type.includes("json") ? res.json() : res.text();
+}
+
+// ---------- "Not now": tasks set aside for an hour, kept on this device ----------
+
+export const notNow = {
+  read() {
+    try {
+      return JSON.parse(localStorage.getItem("app.notNow") || "{}");
+    } catch {
+      return {};
+    }
+  },
+  ids() {
+    const all = this.read();
+    const t = Date.now();
+    return Object.keys(all).filter((id) => all[id] > t).map(Number);
+  },
+  set(id, minutes = 60) {
+    const all = this.read();
+    const t = Date.now();
+    for (const k of Object.keys(all)) if (all[k] <= t) delete all[k];
+    all[id] = t + minutes * 60000;
+    localStorage.setItem("app.notNow", JSON.stringify(all));
+  },
+  clear(id) {
+    const all = this.read();
+    delete all[id];
+    localStorage.setItem("app.notNow", JSON.stringify(all));
+  },
+};
+
+// ---------- shared state ----------
+
+const listeners = new Set();
+export const store = {
+  today: null,
+  error: null,
+  bootstrap: null,
+  /** Optimistic changes not yet confirmed by the hub, applied over each poll. */
+  hidden: { tasks: new Set(), alerts: new Set(), questions: new Set() },
+  subscribe(fn) {
+    listeners.add(fn);
+    return () => listeners.delete(fn);
+  },
+  emit() {
+    for (const fn of listeners) fn();
+  },
+};
+
+let pollTimer = null;
+let inFlight = null;
+export function refresh() {
+  if (inFlight) return inFlight;
+  inFlight = (async () => {
+    try {
+      const skip = notNow.ids();
+      const today = await api(`/today${skip.length ? `?skip=${skip.join(",")}` : ""}`);
+      setTimeZone(today.timezone);
+      store.today = today;
+      store.error = null;
+      // The first-launch sweep (another part of the hub) may not exist yet; ignore it if so.
+      if (!store.bootstrap || store.bootstrap.state !== "done") {
+        store.bootstrap = await api("/bootstrap/status").catch(() => null);
+      }
+    } catch (err) {
+      store.error = err;
+    } finally {
+      inFlight = null;
+      store.emit();
+    }
+  })();
+  return inFlight;
+}
+
+function schedulePoll() {
+  clearTimeout(pollTimer);
+  if (document.visibilityState !== "visible") return;
+  pollTimer = setTimeout(async () => {
+    await refresh();
+    schedulePoll();
+  }, store.today?.plan_running ? 8000 : 30000);
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") refresh().then(schedulePoll);
+  else clearTimeout(pollTimer);
+});
+window.addEventListener("focus", () => refresh());
+
+// ---------- undo ----------
+
+const toast = document.getElementById("toast");
+let pending = null;
+
+function showToast(label, onUndo) {
+  toast.innerHTML = `<span>${esc(label)}</span>${onUndo ? '<button type="button" data-undo>Undo</button>' : ""}`;
+  toast.hidden = false;
+  clearTimeout(showToast.t);
+  showToast.t = setTimeout(() => (toast.hidden = true), 6000);
+}
+toast.addEventListener("click", (e) => {
+  if (e.target.closest("[data-undo]")) undo();
+});
+
+async function settle() {
+  const p = pending;
+  pending = null;
+  clearTimeout(p?.timer);
+  if (p?.deferred) await p.deferred().catch(reportError);
+}
+
+/**
+ * Runs a one-tap action right away and offers Undo for 6 seconds. No "are you sure" dialogs.
+ * `apply` changes the screen at once; `send` tells the hub; `revert` undoes both.
+ */
+export async function act({ label, apply, send, revert }) {
+  await settle();
+  apply?.();
+  store.emit();
+  pending = { revert, timer: setTimeout(() => (pending = null), 6000) };
+  showToast(label, revert ? true : null);
+  try {
+    await send();
+  } catch (err) {
+    revert?.local?.();
+    reportError(err);
+  }
+  refresh();
+}
+
+/**
+ * For actions the hub can't take back (forgetting data): wait 6 seconds before sending,
+ * so Undo simply never sends it.
+ */
+export async function later({ label, apply, send, cancel }) {
+  await settle();
+  apply?.();
+  store.emit();
+  pending = { deferred: send, cancel, timer: setTimeout(() => settle().then(refresh), 6000) };
+  showToast(label, true);
+}
+window.addEventListener("pagehide", () => {
+  if (pending?.deferred) pending.deferred();
+});
+
+async function undo() {
+  const p = pending;
+  if (!p) return;
+  pending = null;
+  clearTimeout(p.timer);
+  toast.hidden = true;
+  if (p.deferred) {
+    p.cancel?.();
+    store.emit();
+    return;
+  }
+  try {
+    p.revert?.local?.();
+    store.emit();
+    await p.revert?.send?.();
+  } catch (err) {
+    reportError(err);
+  }
+  refresh();
+}
+
+export function reportError(err) {
+  console.error(err);
+  showToast(err?.status === 401 ? "Not connected to the hub" : "That didn't go through. Try again in a moment.");
+}
+
+// ---------- screens and tabs ----------
+
+const tabs = [
+  { id: "now", label: "Now", screen: now },
+  { id: "day", label: "Day", screen: day },
+  { id: "privacy", label: "Privacy", screen: privacy },
+];
+
+/**
+ * Other parts of the app (the iPhone pieces) add tabs here: { id, label, mount(el, ctx) }.
+ * They are placed before Privacy.
+ */
+export function addTabs(extra) {
+  for (const t of extra) if (!tabs.some((x) => x.id === t.id)) tabs.splice(tabs.length - 1, 0, t);
+  drawTabs();
+}
+
+const el = document.getElementById("screen");
+const ctx = { api, store, refresh, act, later, reportError, notNow, go: (id) => go(id) };
+let current = localStorage.getItem("app.tab") || "now";
+let unmount = null;
+
+function drawTabs() {
+  const html = tabs
+    .map((t) => `<button type="button" data-tab="${esc(t.id)}" ${t.id === current ? 'aria-current="page"' : ""}>${esc(t.label)}</button>`)
+    .join("");
+  document.getElementById("tabs").innerHTML = html;
+  document.getElementById("bottom-tabs").innerHTML = html;
+}
+
+function go(id) {
+  if (!tabs.some((t) => t.id === id)) id = "now";
+  current = id;
+  localStorage.setItem("app.tab", id);
+  unmount?.();
+  unmount = null;
+  el.innerHTML = "";
+  const tab = tabs.find((t) => t.id === id);
+  if (tab.screen) {
+    const draw = () => {
+      // Keep keyboard focus on the same control across redraws.
+      const key = document.activeElement?.dataset?.key;
+      if (!store.today && store.error) el.innerHTML = connectionHelp(store.error);
+      else if (!store.today) el.innerHTML = `<p class="empty">Loading…</p>`;
+      else el.innerHTML = tab.screen.render(store, ctx);
+      if (key) el.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus();
+      tab.screen.afterRender?.(el, ctx);
+    };
+    draw();
+    const off = store.subscribe(draw);
+    const stop = tab.screen.mount?.(el, ctx);
+    unmount = () => {
+      off();
+      stop?.();
+    };
+  } else {
+    unmount = tab.mount(el, ctx) || null;
+  }
+  drawTabs();
+  drawRec();
+}
+
+function connectionHelp(err) {
+  if (err.status === 401) {
+    return `<div class="card"><h2>Not connected yet</h2>
+      <p class="muted">This screen needs your hub's key. On the Mac, open it from the Assistant menu-bar icon.
+      On iPhone, pair it from the Setup tab.</p></div>`;
+  }
+  return `<div class="card"><h2>Can't reach the assistant</h2>
+    <p class="muted">The hub on your Mac isn't answering. It restarts on its own; this page retries every 30 seconds.</p>
+    <div><button class="btn primary" type="button" data-action="retry">Try again</button></div></div>`;
+}
+
+function drawRec() {
+  const rec = document.getElementById("rec");
+  const cap = store.today?.capture;
+  if (!cap) {
+    rec.innerHTML = "";
+    return;
+  }
+  rec.innerHTML = cap.recording
+    ? `<span class="dot" aria-hidden="true"></span><span class="hide-phone">Watching, kept on this Mac</span><button class="btn outline small" type="button" data-action="pause-menu" style="flex:none">Pause</button>`
+    : `<span class="dot off" aria-hidden="true"></span><span>Paused${cap.paused_until ? ` until ${new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: store.today.timezone }).format(new Date(cap.paused_until))}` : ""}</span><button class="btn outline small" type="button" data-action="resume" style="flex:none">Resume</button>`;
+}
+store.subscribe(drawRec);
+
+document.addEventListener("click", (e) => {
+  const tab = e.target.closest("[data-tab]");
+  if (tab) return go(tab.dataset.tab);
+  const a = e.target.closest("[data-action]");
+  if (!a) return;
+  const action = a.dataset.action;
+  if (action === "retry") return refresh();
+  if (action === "pause-menu" || action === "resume") return privacy.capture(action, a, ctx);
+  for (const t of tabs) if (t.screen?.onAction?.(action, a, ctx)) return;
+});
+
+document.addEventListener("keydown", (e) => {
+  const typing = e.target.closest?.("input, textarea, select, [contenteditable]");
+  if ((e.metaKey || e.ctrlKey) && /^[1-9]$/.test(e.key)) {
+    const t = tabs[Number(e.key) - 1];
+    if (t) {
+      e.preventDefault();
+      go(t.id);
+    }
+    return;
+  }
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z" && !typing && pending) {
+    e.preventDefault();
+    return undo();
+  }
+  if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key.toLowerCase() === "r") return void refresh();
+  tabs.find((t) => t.id === current)?.screen?.onKey?.(e, ctx);
+});
+
+// ---------- start ----------
+
+/** The Mac app's window sets this before the page loads; it already has the hub's key. */
+const inMacApp = Boolean(window.__ASSISTANT_MAC__);
+
+// The iPhone parts live in phone/index.js (pairing, Capture and Setup tabs, offline outbox, push).
+let phone = null;
+try {
+  phone = await import("./phone/index.js");
+} catch {
+  phone = null;
+}
+if (phone?.queue) ctx.queue = (method, path, body) => phone.queue(method, path, body);
+else ctx.queue = (method, path, body) => api(path, { method, body });
+
+// A tab named in the link (#day, #capture from a reminder) opens first.
+const wanted = location.hash.slice(1);
+if (wanted && !wanted.includes("=")) current = wanted;
+
+if (phone && !inMacApp && phone.needsPairing?.()) {
+  const rerender = () => location.reload();
+  phone.mountPairing(el, rerender);
+} else {
+  if (phone) {
+    if (Array.isArray(phone.phoneTabs)) addTabs(phone.phoneTabs);
+    if (!inMacApp) phone.startPhone?.();
+    phone.onReachability?.((ok, lastSeenMs) => {
+      let banner = document.getElementById("reach");
+      if (ok) return banner?.remove();
+      if (!banner) {
+        banner = document.createElement("div");
+        banner.id = "reach";
+        banner.className = "ph-banner";
+        banner.setAttribute("role", "status");
+        document.getElementById("app").prepend(banner);
+      }
+      const since = lastSeenMs ? new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" }).format(new Date(lastSeenMs)) : null;
+      banner.textContent = `Can't reach your Mac${since ? ` since ${since}` : ""}. Taps are saved and sent when it's back.`;
+    });
+  }
+  go(current);
+  refresh().then(schedulePoll);
+}
+window.addEventListener("hashchange", () => {
+  const h = location.hash.slice(1);
+  if (h && !h.includes("=") && tabs.some((t) => t.id === h)) go(h);
+});
