@@ -141,6 +141,8 @@ describe("templates", () => {
     const t = task({ title: "Submit: SEQ 002 Coursework (47%)" });
     const b = m.tpl.buildTemplate("submission", t, m.classify.extractFacts(t));
     expect(b.steps[0].text).toBe("Open your draft for SEQ 002 Coursework (47%) and scroll to the end");
+    const u = task({ title: "Uploading guide" });
+    expect(m.tpl.buildTemplate("submission", u, m.classify.extractFacts(u)).steps[0].text).toBe("Open your draft for Uploading guide and scroll to the end");
   });
   it("turns brief facts into done-criteria", () => {
     const t = task({ title: "ECS401: Coursework 1", details: BRIEF, source: "moodle" });
