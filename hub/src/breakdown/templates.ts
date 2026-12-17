@@ -3,7 +3,7 @@ import { shortTitle } from "./classify.js";
 import type { Energy, Facts, Step, TaskType } from "./types.js";
 
 /** Bump when templates change, so stored breakdowns are rebuilt (progress is carried by step key). */
-export const TEMPLATE_VERSION = 2;
+export const TEMPLATE_VERSION = 3;
 export const MAX_STEPS = 14;
 /** No step longer than this (except atomic ones): the longest stretch worth asking for. */
 export const MAX_STEP_MINUTES = 25;
