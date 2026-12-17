@@ -47,6 +47,20 @@ Endpoints (all need `Authorization: Bearer $HUB_TOKEN` except `/health`):
 | POST | `/sync/google` | Check Gmail, Calendar and Drive now |
 | GET | `/sync/status` | Last run and error for each account sync |
 | GET | `/auth/google/start` | Connect Google (open in a browser on the Mac; no token, this Mac only) |
+| POST | `/activity/spans` | What's on screen: app, window, site, idle, locked, asleep (from the Mac tracker) |
+| POST | `/activity/visits` | New browser history (Chrome; Safari with Full Disk Access) |
+| POST | `/activity/speech` | Your own speech, transcribed on the Mac |
+| POST | `/location` | Where you are (`lat`/`lon` or a `place` name) |
+| GET/PUT/DELETE | `/places` | Named places (home, library, uni) with a radius |
+| POST | `/phone/events` | iPhone Shortcuts: `app_open`, `app_close`, `arrive`, `leave`, `focus_on`, `focus_off`, `charger_on`, `sleep`, `wake` |
+| GET | `/activity/timeline?date=` | The day as one list of sessions with categories |
+| GET | `/activity/summary?date=` | Screen time, focus vs distraction, switches, longest focus, late night |
+| GET | `/activity/daily?date=` | The evening summary text |
+| GET | `/activity/now` | Recording state and the current best guess |
+| GET | `/guesses?date=` / POST `/guesses/:id/answer` | Guesses with confidence; answer yes/no or in words |
+| GET/PUT/DELETE | `/activity/categories` | Your own category rules (e.g. title "lecture" -> study) |
+| POST | `/capture/pause` `{minutes}` or `{until:"tomorrow"}` / `/capture/resume` / GET `/capture/state` | Pause everything |
+| DELETE | `/activity?date=` or `/activity?minutes=15` | Forget a day, or the last N minutes |
 
 ## Connect Google (once)
 
@@ -78,8 +92,62 @@ between 23:00 and 07:00 only travel and security alerts pop up. They only fire w
 Capture runs every 60 seconds. Password managers, banking and private browser windows are
 skipped by default; edit the lists in Settings. Pause from the menu bar at any time.
 
+## Always-on tracking
+
+The assistant watches what you do, see, say and where you go, so it can work out what you're
+up to and help without you typing anything in.
+
+| What | How | Cost to the Mac |
+| --- | --- | --- |
+| App, window title, website, idle, lock, sleep | Native tracker in the Mac app: app switches arrive as events, a 5 s timer reads the title (30 s when idle, stopped while the screen sleeps) | Near zero |
+| Browser history | Chrome's history file (Safari with Full Disk Access), read only when it changed | Near zero |
+| Screen text | Screenpipe in `low_impact` mode: captures on change, OCR at 1280 px, media kept 2 days | Low |
+| Speech | Screenpipe, microphone only, silence skipped, Whisper turbo (quantized) on the GPU in batches. Only the voice named as yours is kept; other people and the Mac's own sound are dropped | Moderate while talking, none in silence |
+| Place | iPhone Shortcuts automations (arrive/leave a place) | None on the Mac |
+| Phone apps, focus, charger | iPhone Shortcuts automations | None on the Mac |
+
+**Guessing.** Every minute the hub combines the clues: window and site, screen text, your own
+speech, place, the calendar, the phone and your open tasks. Rules go first (a document title and
+something you said that both match a task is 90% sure). The local model only runs when the
+picture changed, the rules are under 80% sure, at most every 5 minutes, and not on low battery.
+Each guess has a confidence. Under 60% it asks one quick yes/no in the menu (daytime, at most
+every 30 minutes, never in the middle of a focus stretch), and your answers become examples
+for later guesses.
+
+**Nudges.** 25 of the last 30 minutes on one distracting site while a class is on or something
+is due within 48 h; 90 minutes without a break; still on the laptop after 00:30. At 21:00, a
+one-line summary of the day. The morning plan uses yesterday's focus pattern to size work blocks.
+
+**Control.** The menu-bar icon is a red dot while recording and a pause sign when paused. Pause
+15 min, 1 h or until 7am, from the Mac or the iPhone (the pause is kept by the hub and survives
+restarts; nothing captured during a pause is kept). "Forget the last 15 minutes" deletes it
+everywhere. Screenpipe keeps its own 2-day local recording even while paused.
+
+### First run on the Mac
+
+1. Restart Screenpipe with `scripts/start-screenpipe.command` and allow **Microphone** for Terminal.
+2. In the menu, a "Which voice is yours?" list appears after you've talked a bit. Tap your line once.
+3. Settings > "Turn on" Accessibility for window titles (the app works without it, app names only).
+
+### iPhone (Shortcuts)
+
+The hub stays on 127.0.0.1. To reach it from the phone, install Tailscale on the Mac and the
+iPhone and run `tailscale serve --bg 8787` on the Mac; the phone then uses
+`https://<mac-name>.<tailnet>.ts.net`. In Shortcuts > Automation, create personal automations
+(Run Immediately, notifications off), each running "Get Contents of URL":
+POST `<url>/phone/events`, header `Authorization: Bearer <PHONE_TOKEN>`, JSON body
+`{"type":"arrive","value":"library"}` (or `leave`, `app_open` with the app name, `focus_on`, `charger_on`, `sleep`, `wake`).
+Add places once with `PUT /places {"label":"library","lat":51.5246,"lon":-0.0405}`.
+
 ## Privacy
 
+- Everything stays on this Mac: Screenpipe, the hub and the model all run locally. The hub listens on 127.0.0.1 only.
+- Password managers, banking and health sites, and private browser windows are never recorded
+  (Mac filters first, the hub checks again). URLs are stored without query strings.
+- Speech: only your own voice is kept; other people's speech is dropped before it reaches the hub.
+- Raw screen text and speech are deleted after 48 hours; the timeline after 30 days
+  (`RAW_RETENTION_HOURS`, `ACTIVITY_RETENTION_DAYS`). Deleted rows are overwritten on disk.
+  Keep FileVault on (`fdesetup status`) so the database is encrypted at rest.
 - Screen text is filtered and grouped on the Mac before it is sent; screenshots never leave the Mac.
 - The hub only accepts requests carrying your token.
 - The assistant never sends messages, deletes anything or spends money on its own.

@@ -75,7 +75,8 @@ export class Alerts {
     const now = this.now();
     const hour = hourIn(now, this.timezone());
     const quiet = hour >= QUIET_START || hour < QUIET_END;
-    const pending = this.store.alertsToNotify().filter((a) => !quiet || a.severity === "high");
+    // The late-night nudge is the one ordinary alert meant for quiet hours.
+    const pending = this.store.alertsToNotify().filter((a) => !quiet || a.severity === "high" || a.kind === "nudge-late");
     if (!pending.length) return;
     const used = this.store.notifiedSince(new Date(now.getTime() - WINDOW_MS).toISOString());
     let room = Math.max(0, MAX_PER_WINDOW - used);

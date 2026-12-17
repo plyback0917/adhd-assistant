@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import Fastify from "fastify";
 import { z } from "zod";
 import { config } from "./config.js";
@@ -13,6 +14,14 @@ import { driveConnector } from "./connectors/google/drive.js";
 import { Alerts, type Notifier, noNotifier, osascriptNotifier } from "./sync/alerts.js";
 import { Scheduler } from "./sync/scheduler.js";
 import { drainMailTriage } from "./sync/triage-worker.js";
+import { registerActivityRoutes } from "./activity/routes.js";
+import { checkDailySummary, checkNudges, daySummary } from "./activity/nudges.js";
+import { updateGuess } from "./activity/infer.js";
+import { isExcluded } from "./activity/privacy.js";
+import { summaryLines } from "./activity/timeline.js";
+import { dayIn } from "./tz.js";
+import { TaskHygiene } from "./tasks/hygiene.js";
+import { registerTaskHygieneRoutes } from "./tasks/routes.js";
 
 export interface ServerOptions {
   googleAuth?: GoogleAuth;
@@ -23,6 +32,16 @@ export interface ServerOptions {
 function isLoopback(ip: string) {
   return ip === "127.0.0.1" || ip === "::1" || ip === "::ffff:127.0.0.1";
 }
+
+function tokenIs(header: string | undefined, token: string): boolean {
+  if (!token || !header) return false;
+  const a = Buffer.from(header);
+  const b = Buffer.from(`Bearer ${token}`);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/** Routes the iPhone's token may use: report what happens and pause capture, never read anything. */
+const PHONE_ROUTES = ["/phone/events", "/location", "/capture/pause", "/capture/resume", "/capture/state"];
 
 export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm(), opts: ServerOptions = {}) {
   const app = Fastify({ logger: true });
@@ -74,12 +93,15 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
   app.addHook("onRequest", async (req, reply) => {
     if (req.url === "/health") return;
     if (req.url.startsWith("/auth/google/")) {
-      if (!isLoopback(req.ip)) return reply.code(403).send({ error: "only from this Mac" });
+      // Requests proxied by `tailscale serve` also arrive from loopback; they carry forwarding headers.
+      const proxied = req.headers["x-forwarded-for"] || req.headers["tailscale-user-login"];
+      if (!isLoopback(req.ip) || proxied) return reply.code(403).send({ error: "only from this Mac" });
       return;
     }
-    if (!config.hubToken || req.headers.authorization !== `Bearer ${config.hubToken}`) {
-      return reply.code(401).send({ error: "unauthorized" });
-    }
+    if (tokenIs(req.headers.authorization, config.hubToken)) return;
+    const path = req.url.split("?")[0];
+    if (tokenIs(req.headers.authorization, config.phoneToken) && PHONE_ROUTES.includes(path)) return;
+    return reply.code(401).send({ error: "unauthorized" });
   });
 
   app.get("/health", async () => ({ ok: true, google: googleAuth.status() }));
@@ -135,8 +157,11 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
   app.post("/events", async (req, reply) => {
     const parsed = z.array(EventBody).max(100).safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.issues });
+    if (store.activity.pausedUntil(now())) return { stored: 0, paused: true };
     const ids: number[] = [];
     for (const e of parsed.data) {
+      // The Mac filters first; this is the backstop. Nothing captured during a pause is kept.
+      if (isExcluded({ app: e.app, title: e.window, url: e.url }) || store.activity.wasPaused(e.occurred_at)) continue;
       const id = store.addEvent(e);
       ids.push(id);
       // Triage in the background so the Mac app never waits on the model.
@@ -145,7 +170,7 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
         .then((t) => {
           if (!t) return;
           store.setTriage(id, t);
-          applyTriage(store, t, { source: e.source, url: e.url ?? null });
+          applyTriage(store, t, { source: e.source, url: e.url ?? null, now: now() });
         })
         .catch((err) => app.log.error({ err, id }, "triage failed"));
     }
@@ -184,7 +209,7 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
     if (!fresh && planCache && Date.now() - planCache.at < 10 * 60_000) return { plan: await planCache.plan };
     const since = new Date(Date.now() - 24 * 3600_000).toISOString();
     const recent = store
-      .recentEvents(since, 40)
+      .recentEvents(since, 15)
       .map((e) => `${e.occurred_at} ${e.app ?? e.source}: ${e.window ?? ""}`.trim());
     const tz = config.timezone;
     const nowDate = now();
@@ -196,12 +221,29 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
           (e.location ? ` @ ${e.location}` : ""),
       );
     const attention = store
-      .listAlerts(true, 5)
+      .listAlerts(true, 15)
+      .filter((a) => !a.kind.startsWith("nudge") && a.kind !== "daily" && a.kind !== "guess")
+      .slice(0, 5)
       .map((a) => `${a.title}${a.body ? ` (${a.body.slice(0, 120)})` : ""}`);
     const recentFiles = store
       .recentFiles(5)
       .map((f) => `${f.title} (${f.status === "shared" ? `shared by ${f.sender ?? "someone"}` : "you edited"})`);
+    // How the day has gone so far (or yesterday, early in the morning), and the current best guess.
+    const today = daySummary(store, dayIn(nowDate, tz), tz, nowDate, config.universityDomains);
+    const useYesterday = today.active_s < 30 * 60;
+    const summary = useYesterday
+      ? daySummary(store, dayIn(new Date(nowDate.getTime() - 86400_000), tz), tz, nowDate, config.universityDomains)
+      : today;
+    const guess = store.activity.latestGuess();
+    const activitySummary = [
+      ...summaryLines(summary),
+      ...(guess && nowDate.getTime() - Date.parse(guess.at) < 30 * 60_000 && guess.confidence >= config.guessAskBelow
+        ? [`Right now (${Math.round(guess.confidence * 100)}% sure): ${guess.activity}`]
+        : []),
+    ];
     const plan = llm.plan({
+      activitySummary,
+      activityLabel: useYesterday ? "Activity yesterday" : "Activity today",
       now: nowDate.toISOString(),
       timezone: tz,
       tasks: store.openTasks().map((t) => ({ ...t, resume: store.latestResumePoint(t.id) })),
@@ -256,7 +298,39 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
 
   app.get("/sync/status", async () => ({ google: googleAuth.status(), connectors: scheduler.snapshot() }));
 
-  return { app, store, llm, scheduler, alerts, googleAuth, checkGoogleAuth };
+  registerActivityRoutes(app, { store, llm, alerts, now });
+  const hygiene = new TaskHygiene(store, alerts, now);
+  registerTaskHygieneRoutes(app, { store, hygiene, now });
+
+  /**
+   * The always-on part, run every minute: nudges, the evening summary, the best guess at what
+   * Scott is doing, and hourly clean-up of old raw data. Each step is cheap; only the guess can
+   * wake the model, and it decides itself whether that is worth it.
+   */
+  let lastPrune = 0;
+  const minuteCheck = async () => {
+    const t = now();
+    const tz = config.timezone;
+    store.expireAlerts(["nudge", "nudge-late", "guess"], new Date(t.getTime() - 30 * 60_000).toISOString());
+    try {
+      hygiene.tick(t);
+    } catch (err) {
+      app.log.error({ err }, "task clean-up failed");
+    }
+    checkNudges(store, alerts, t, tz, config.universityDomains);
+    checkDailySummary(store, alerts, t, tz, config.dailySummaryHour, config.universityDomains);
+    if (t.getTime() - lastPrune >= 3600_000) {
+      lastPrune = t.getTime();
+      store.activity.prune(t, config.rawRetentionHours, config.activityRetentionDays);
+    }
+    await updateGuess(store, llm, alerts, t, tz, {
+      everyMinutes: config.guessEveryMinutes,
+      askBelow: config.guessAskBelow,
+      universityDomains: config.universityDomains,
+    });
+  };
+
+  return { app, store, llm, scheduler, alerts, googleAuth, checkGoogleAuth, minuteCheck };
 }
 
 function escapeHtml(s: string) {
@@ -265,7 +339,7 @@ function escapeHtml(s: string) {
 
 // Start the server, the QMplus poller and the account sync when run directly.
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const { app, store, llm, scheduler, alerts, checkGoogleAuth } = buildServer();
+  const { app, store, llm, scheduler, alerts, checkGoogleAuth, minuteCheck } = buildServer();
   if (config.moodleIcalUrl) {
     const poll = () =>
       syncMoodle(store, config.moodleIcalUrl)
@@ -275,7 +349,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     setInterval(poll, config.moodlePollMinutes * 60_000);
   }
   app.log.info(`Model provider: ${llm.name}`);
-  await app.listen({ port: config.port, host: "0.0.0.0" });
+  await app.listen({ port: config.port, host: config.host });
   scheduler.start();
   // Every minute: retry notifications held back by quiet hours or the rate limit,
   // flag tasks due today, and notice an expired Google sign-in.
@@ -283,7 +357,9 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     try {
       checkGoogleAuth();
       alerts.checkDueToday();
-      void alerts.flush().catch((err) => app.log.error({ err }, "alert flush failed"));
+      void minuteCheck()
+        .catch((err) => app.log.error({ err }, "activity check failed"))
+        .finally(() => void alerts.flush().catch((err) => app.log.error({ err }, "alert flush failed")));
     } catch (err) {
       app.log.error({ err }, "minute check failed");
     }
