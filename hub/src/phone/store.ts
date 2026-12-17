@@ -107,29 +107,36 @@ export class PhoneStore {
     let code = "";
     for (let i = 0; i < 8; i++) code += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
     const expires_at = new Date(now.getTime() + PAIR_CODE_MINUTES * 60_000).toISOString();
-    // Old codes are useless; drop them so only the newest one works.
-    this.db.prepare("DELETE FROM pairing_codes").run();
+    // Reloading the page (or a background check) must not quietly kill the code already on screen,
+    // so the last three unexpired codes all work. Expired and used ones are cleared.
+    this.db.prepare("DELETE FROM pairing_codes WHERE expires_at <= ? OR used_at IS NOT NULL").run(now.toISOString());
+    this.db
+      .prepare("DELETE FROM pairing_codes WHERE code_hash NOT IN (SELECT code_hash FROM pairing_codes ORDER BY expires_at DESC LIMIT 2)")
+      .run();
     this.db.prepare("INSERT INTO pairing_codes (code_hash, expires_at) VALUES (?, ?)").run(sha(code), expires_at);
     return { code, expires_at };
   }
 
   /**
    * Swaps a valid code for a device token (returned once, stored hashed). Every wrong guess
-   * counts against the live code, and after PAIR_MAX_ATTEMPTS it stops working.
+   * counts against the live codes, and after PAIR_MAX_ATTEMPTS they stop working.
    */
   claimPairingCode(code: string, name: string, now: Date): { token: string; device: Device } | null {
     const clean = code.toUpperCase().replace(/[^A-Z0-9]/g, "");
     const live = this.db
-      .prepare("SELECT * FROM pairing_codes WHERE used_at IS NULL AND expires_at > ? LIMIT 1")
-      .get(now.toISOString()) as { code_hash: string; attempts: number } | undefined;
-    if (!live || live.attempts >= PAIR_MAX_ATTEMPTS) return null;
+      .prepare("SELECT * FROM pairing_codes WHERE used_at IS NULL AND expires_at > ? AND attempts < ?")
+      .all(now.toISOString(), PAIR_MAX_ATTEMPTS) as Array<{ code_hash: string; attempts: number }>;
     const a = Buffer.from(sha(clean));
-    const b = Buffer.from(live.code_hash);
-    if (a.length !== b.length || !timingSafeEqual(a, b)) {
-      this.db.prepare("UPDATE pairing_codes SET attempts = attempts + 1 WHERE code_hash = ?").run(live.code_hash);
+    const hit = live.find((l) => {
+      const b = Buffer.from(l.code_hash);
+      return a.length === b.length && timingSafeEqual(a, b);
+    });
+    if (!hit) {
+      // A wrong guess counts against every live code, so guessing stays hopeless.
+      this.db.prepare("UPDATE pairing_codes SET attempts = attempts + 1 WHERE used_at IS NULL").run();
       return null;
     }
-    this.db.prepare("UPDATE pairing_codes SET used_at = ? WHERE code_hash = ?").run(now.toISOString(), live.code_hash);
+    this.db.prepare("UPDATE pairing_codes SET used_at = ? WHERE code_hash = ?").run(now.toISOString(), hit.code_hash);
     const token = randomBytes(32).toString("base64url");
     const r = this.db
       .prepare("INSERT INTO devices (name, token_hash, created_at) VALUES (?, ?, ?)")

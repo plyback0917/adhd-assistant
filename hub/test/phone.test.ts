@@ -73,6 +73,14 @@ describe("pairing", () => {
     expect((await app.inject({ method: "POST", url: "/pair/claim", payload: { code } })).statusCode).toBe(403);
   });
 
+  it("keeps the code on screen working when the page is loaded again", async () => {
+    const { app, store } = setup();
+    const first = store.phone.newPairingCode(NOW).code;
+    store.phone.newPairingCode(NOW);
+    const res = await app.inject({ method: "POST", url: "/pair/claim", payload: { code: first } });
+    expect(res.statusCode).toBe(200);
+  });
+
   it("expires codes after 10 minutes", async () => {
     const { app, store, setNow } = setup();
     const { code } = store.phone.newPairingCode(NOW);
