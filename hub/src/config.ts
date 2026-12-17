@@ -75,5 +75,9 @@ export const config = {
   guessAskBelow: num(process.env.GUESS_ASK_BELOW, 0.6),
   // Speech: only Scott's own voice is kept unless this is set to 1.
   speechKeepOthers: process.env.SPEECH_KEEP_OTHERS === "1",
+  // First-launch sweep: how much mail to read and how often the local model may help (per hour).
+  bootstrapGmailMax: num(process.env.BOOTSTRAP_GMAIL_MAX, 15000),
+  bootstrapModelPerHour: num(process.env.BOOTSTRAP_LLM_PER_HOUR, 12),
+  bootstrapEnabled: process.env.BOOTSTRAP !== "0",
   alertNotify: (process.env.ALERT_NOTIFY ?? "osascript") as "osascript" | "none",
 };

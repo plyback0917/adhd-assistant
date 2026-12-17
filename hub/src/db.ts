@@ -2,6 +2,7 @@ import Database from "better-sqlite3";
 import fs from "node:fs";
 import path from "node:path";
 import { ACTIVITY_SCHEMA, ActivityStore } from "./activity/store.js";
+import { BOOTSTRAP_SCHEMA } from "./bootstrap/schema.js";
 
 export type TaskStatus = "open" | "done" | "dropped";
 
@@ -197,6 +198,7 @@ export function openDb(file: string) {
   db.pragma("secure_delete = ON");
   db.exec(SCHEMA);
   db.exec(ACTIVITY_SCHEMA);
+  db.exec(BOOTSTRAP_SCHEMA);
   return new Store(db);
 }
 
