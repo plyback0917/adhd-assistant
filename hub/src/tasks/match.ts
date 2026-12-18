@@ -174,12 +174,14 @@ export interface Comparison {
 
 /** Sources whose task titles and dates are authoritative and are never merged by wording. */
 export function isProtected(source: string): boolean {
-  return !["mac.screen", "mac.speech", "gmail"].includes(source);
+  return !UNPROTECTED.has(source);
 }
+/** Sources the assistant guessed from (screen, speech, mail, chats); everything else is a site of record. */
+const UNPROTECTED = new Set(["mac.screen", "mac.speech", "gmail", "whatsapp", "imessage", "web"]);
 
 export function sourceRank(source: string): number {
   if (isProtected(source)) return 3;
-  if (source === "gmail") return 2;
+  if (source === "gmail" || source === "whatsapp" || source === "imessage" || source === "web") return 2;
   if (source === "mac.speech") return 1.5;
   return 1;
 }

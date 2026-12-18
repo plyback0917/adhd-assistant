@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import fastifyStatic from "@fastify/static";
+import { listCompletions } from "../completion/store.js";
 import type { FastifyInstance } from "fastify";
 import { config } from "../config.js";
 import type { Store, Task } from "../db.js";
@@ -58,7 +59,7 @@ export function appVersion(root = fileURLToPath(new URL("../../web/", import.met
 }
 
 /** Alert kinds the app shows elsewhere (questions) or that are only for notifications. */
-const HIDDEN_ALERT_KINDS = new Set(["guess", "leave", "checkin"]);
+const HIDDEN_ALERT_KINDS = new Set(["guess", "leave", "checkin", "done-check"]);
 const minutesBetween = (a: string | number, b: string | number) => Math.max(0, Math.round((Date.parse(String(b)) - Date.parse(String(a))) / 60_000));
 
 /**
@@ -209,6 +210,8 @@ export function buildToday(deps: UiDeps, skip: ReadonlySet<number> = new Set()) 
     plan_running: deps.planRunning(),
     alerts: { items: unseen.slice(0, 5), more: Math.max(0, unseen.length - 5) },
     questions: quiet ? [] : questions,
+    // "Did you finish …?" with the proof it saw; one at a time, never during a focus block.
+    done_checks: quiet ? [] : listCompletions(store, new Date(t.getTime() - 14 * 86400_000).toISOString()).check.slice(0, 1),
     session,
     transition: nextTransition(store, t),
     done_today: deps.focus ? doneToday({ focus: deps.focus }, t, tz, day) : [],

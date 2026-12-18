@@ -19,6 +19,8 @@ const APP_ROUTES: Array<[string, RegExp]> = [
   ["POST", /^\/focus\/sessions$/],
   ["POST", /^\/focus\/sessions\/\d+\/(checkins|extend|end|resume)$/],
   ["GET", /^\/done$/],
+  ["GET", /^\/completions$/],
+  ["POST", /^\/completions\/\d+\/(answer|undo)$/],
   ["GET", /^\/guesses$/],
   ["POST", /^\/guesses\/\d+\/answer$/],
   ["DELETE", /^\/guesses\/\d+\/answer$/],

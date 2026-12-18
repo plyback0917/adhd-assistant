@@ -2,6 +2,7 @@ import { normaliseTitle } from "../agent/apply-triage.js";
 import type Database from "better-sqlite3";
 import type { Store, Task } from "../db.js";
 import type { Alerts } from "../sync/alerts.js";
+import { closeWithEvidence, isVetoed } from "../completion/store.js";
 import {
   type Comparison,
   compare,
@@ -374,10 +375,18 @@ function closeAsSubmitted(
   id: number,
   snippet: string,
   now: Date,
+  source = "screen",
 ) {
   const t = store.getTask(id);
   if (!t || t.status !== "open") return false;
-  store.setTaskStatus(id, "done");
+  // Scott undid an automatic close of this task (or said "not yet"): the same words never close it again.
+  if (isVetoed(store, id)) return false;
+  const closed = closeWithEvidence(
+    store,
+    { task_id: id, source, kind: "submitted", quote: snippet.slice(0, 240), ref: `${source}:${snippet.slice(0, 80)}`, confidence: 0.95 },
+    now,
+  );
+  if (!closed) return false;
   setAuto(store, id, "submitted", snippet.slice(0, 200), now);
   if (!isProtected(t.source)) {
     const line = `[auto] Done ${now.toISOString().slice(0, 10)}: saw "${snippet.slice(0, 160)}"`;
@@ -556,6 +565,7 @@ export function closeOnEvidence(
   text: string,
   now: Date,
   excludeId?: number,
+  source = "screen",
 ): number | null {
   ensureSchema(store.db);
   const snippet = detectSubmission(text);
@@ -580,13 +590,13 @@ export function closeOnEvidence(
     for (const t of store.openTasks()) {
       if (t.id === excludeId || isProtected(t.source) || isKept(store, t.id)) continue;
       const title = normaliseTitle(t.title).replace(/[^a-z0-9]+/g, " ");
-      if (` ${title} `.includes(` ${stem} `)) closeAsSubmitted(store, t.id, snippet, now);
+      if (` ${title} `.includes(` ${stem} `)) closeAsSubmitted(store, t.id, snippet, now, source);
     }
   }
   if (hits.size !== 1) return null;
   const [id] = hits;
   if (store.getTask(id)?.status !== "open") return id;
-  return closeAsSubmitted(store, id, snippet, now) ? id : null;
+  return closeAsSubmitted(store, id, snippet, now, source) ? id : null;
 }
 
 /** Reads new screen text and mail since last time and closes what they show was submitted. */
@@ -625,7 +635,7 @@ export function scanEvidence(store: Store, now: Date): number[] {
     )
     .all(itCursor) as Array<{ id: number; title: string; text: string }>;
   for (const it of items) {
-    const id = closeOnEvidence(store, it.title, `${it.title}\n${it.text}`, now);
+    const id = closeOnEvidence(store, it.title, `${it.title}\n${it.text}`, now, undefined, "gmail.receipt");
     if (id) closed.push(id);
   }
   if (items.length)

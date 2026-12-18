@@ -6,6 +6,7 @@ import * as now from "./screens/now.js";
 import * as day from "./screens/day.js";
 import * as privacy from "./screens/privacy.js";
 import * as memory from "./screens/memory.js";
+import * as done from "./screens/done.js";
 import * as connections from "./screens/connections.js";
 import { mountOnboarding } from "./screens/onboarding.js";
 import { loadStatus as loadSetup, setup, useApi as setupUseApi } from "./setup.js";
@@ -243,6 +244,7 @@ prefs.apply();
 const tabs = [
   { id: "now", label: "Now", screen: now, primary: true },
   { id: "day", label: "Day", screen: day, primary: true },
+  { id: "done", label: "Done", screen: done },
   { id: "memory", label: "Memory", screen: memory },
   { id: "connections", label: "Connections", mount: (el, c) => connections.mount(el, c) },
   { id: "privacy", label: "Privacy", screen: privacy },

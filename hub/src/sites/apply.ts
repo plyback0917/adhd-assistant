@@ -3,6 +3,7 @@ import type { SyncContext } from "../connectors/types.js";
 import type { FoundItem } from "./types.js";
 import { htmlToText } from "./text.js";
 import { similarTitle } from "./moodle/reader.js";
+import { closeWithEvidence } from "../completion/store.js";
 
 export interface ApplyHooks {
   /** Called when a task is new or its title, due date or details changed (e.g. to break it down). */
@@ -87,9 +88,11 @@ export function applyFound(ctx: SyncContext, site: string, label: string, items:
     // one the assistant closed reopens only if the site says it needs doing again.
     let autoDone = seen?.autoDone ?? false;
     if (it.done && task.status === "open") {
-      store.setTaskStatus(task.id, "done");
-      autoDone = true;
-      closed++;
+      const proof = { source: site, kind: "submitted" as const, quote: `${label} shows "${it.title}" as submitted or finished`, url: it.url, ref: ref, confidence: 1 };
+      if (closeWithEvidence(store, { task_id: task.id, ...proof }, ctx.now())) {
+        autoDone = true;
+        closed++;
+      }
     } else if (!it.done && autoDone && task.status === "done") {
       store.setTaskStatus(task.id, "open");
       autoDone = false;
@@ -102,8 +105,8 @@ export function applyFound(ctx: SyncContext, site: string, label: string, items:
         .all(site, task.id) as Array<{ id: number; title: string }>;
       for (const o of others) {
         if (!similarTitle(o.title, it.title) || !sameCourse(o.title, it.course)) continue;
-        store.setTaskStatus(o.id, "done");
-        closed++;
+        const proof = { source: site, kind: "submitted" as const, quote: `${label} shows "${it.title}" as submitted`, url: it.url, ref, confidence: 0.9 };
+        if (closeWithEvidence(store, { task_id: o.id, ...proof }, ctx.now())) closed++;
       }
     }
     store.setState(`${site}:inst:${it.ref}`, JSON.stringify({ hash, due: it.due_at, autoDone } satisfies Seen));
