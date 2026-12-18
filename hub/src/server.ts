@@ -56,6 +56,11 @@ import { TaskHygiene } from "./tasks/hygiene.js";
 import { registerTaskHygieneRoutes } from "./tasks/routes.js";
 import { registerCompletionRoutes } from "./completion/routes.js";
 import { gmailSentConnector } from "./connectors/google/gmail-sent.js";
+import { messagesConnector } from "./messages/connector.js";
+import { imessageReader, whatsappReader } from "./messages/readers.js";
+import { chatSetupItems } from "./messages/status.js";
+import { realMacEnv } from "./bootstrap/sources/mac/env.js";
+import path from "node:path";
 
 export interface ServerOptions {
   googleAuth?: GoogleAuth;
@@ -151,8 +156,21 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
     config.sitesAllowed,
   );
   const moodleIcalUrl = () => config.moodleIcalUrl || moodleToken.read()?.ical_url || null;
+  // Chats on this Mac (WhatsApp's and Messages' own databases), read-only.
+  const macEnv = opts.macEnv ?? realMacEnv(path.dirname(path.resolve(config.dbPath)));
+  const chatDeps = (enabled: () => boolean) => ({
+    llm,
+    env: macEnv,
+    intervalMs: config.messagesPollMinutes * 60_000,
+    enabled,
+    llmPerHour: () => config.messagesLlmPerHour,
+    tz: () => config.timezone,
+  });
+  const chatReaders = [whatsappReader(macEnv), imessageReader(macEnv)];
+  const chatOn = (r: { source: string }) => (r.source === "whatsapp" ? config.whatsappEnabled : config.imessageLive);
   const scheduler = new Scheduler(
     [
+      ...chatReaders.map((r) => messagesConnector(r, chatDeps(() => chatOn(r)))),
       moodleIcalConnector({ url: moodleIcalUrl, intervalMs: config.moodlePollMinutes * 60_000, fetchImpl: opts.siteFetch }),
       ...readers.map((r) => siteConnector(r, { onTaskChanged: (id) => opts.onSiteTaskChanged?.(id) })),
       gmailConnector(googleAuth, {
@@ -584,6 +602,7 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
     now,
     fullDisk: opts.fullDisk,
     screenpipe: opts.screenpipe,
+    extraItems: () => chatSetupItems(store, macEnv, chatReaders, chatOn),
   });
   registerSiteRoutes(app, {
     readers,

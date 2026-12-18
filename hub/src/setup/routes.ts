@@ -55,6 +55,11 @@ export interface SetupDeps {
   now: () => Date;
   /** Probes (tests replace them). */
   fullDisk?: () => PermState;
+  /** Rows other features add (chats read on this Mac, sites read in the background). */
+  extraItems?: () => SetupItem[] | Promise<SetupItem[]>;
+  /** Their Connect buttons: an answer for POST /setup/:id/start, or null if the id isn't theirs. */
+  extraStart?: (id: string) => Promise<Record<string, unknown> | null>;
+  extraDisconnect?: (id: string) => boolean;
   screenpipe?: () => Promise<{ running: boolean; screen: PermState; mic: PermState }>;
   onTailscaleReady?: () => void;
 }
@@ -155,6 +160,8 @@ export async function setupItems(d: SetupDeps): Promise<SetupItem[]> {
     optional: true,
     action: reachable ? { label: phones.length ? "Add another phone" : "Show code", kind: "start" } : null,
   });
+
+  if (d.extraItems) items.push(...(await d.extraItems()));
 
   // ---------- This Mac ----------
   const report = JSON.parse(d.store.getState(MAC_REPORT_KEY) ?? "{}") as { accessibility?: boolean; at?: string };
@@ -263,8 +270,11 @@ export function registerSetupRoutes(app: FastifyInstance, d: SetupDeps) {
         const pair_url = `${base}/app/?pair=${code}`;
         return { kind: "qr", pair_url, qr_svg: qrSvg(pair_url), code: `${code.slice(0, 4)}-${code.slice(4)}`, expires_at };
       }
-      default:
+      default: {
+        const r = d.extraStart ? await d.extraStart(id) : null;
+        if (r) return r;
         return reply.code(404).send({ error: "unknown item" });
+      }
     }
   });
 
@@ -272,7 +282,9 @@ export function registerSetupRoutes(app: FastifyInstance, d: SetupDeps) {
     const id = (req.params as { id: string }).id;
     if (id === "google") d.googleAuth.forget();
     else if (id === "moodle") d.moodle.token.forget();
-    else return reply.code(404).send({ error: "unknown item" });
+    else if (d.extraDisconnect?.(id)) {
+      /* handled */
+    } else return reply.code(404).send({ error: "unknown item" });
     return { ok: true };
   });
 }
