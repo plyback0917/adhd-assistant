@@ -535,15 +535,18 @@ function assignmentDetails(a: Assignment, status: string | null, rubric: string 
   return parts.length ? cap(parts.join("\n\n")) : null;
 }
 
+const STOP = new Set(["and", "the", "for", "with", "from", "into", "your", "this", "that"]);
+
 /** Same piece of work under two names, e.g. "ECS501: ECS essay" and "ECS essay is due". */
 export function similarTitle(a: string, b: string): boolean {
   const words = (s: string) =>
     new Set(
       s
         .toLowerCase()
-        .replace(/\b(is due|should be completed|due|opens|closes)\b/g, " ")
+        .replace(/\b(is due|should be completed|due|opens|closes|submit|submitted|finish|complete)\b/g, " ")
         .split(/[^\p{L}\p{N}]+/u)
-        .filter((w) => w.length > 2),
+        .filter((w) => w.length > 2 && !STOP.has(w) && !/^[a-z]{3}\d{3}[a-z]?$/.test(w))
+        .map((w) => (w.length > 4 && w.endsWith("s") && !w.endsWith("ss") ? w.slice(0, -1) : w)),
     );
   const x = words(a);
   const y = words(b);
