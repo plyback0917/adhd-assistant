@@ -3,6 +3,7 @@ import type Database from "better-sqlite3";
 import type { Llm } from "../agent/llm.js";
 import type { Store, Task } from "../db.js";
 import { hourIn } from "../tz.js";
+import { closeWithEvidence } from "../completion/store.js";
 import { briefOf, classify, extractFacts, isPastAppointment } from "./classify.js";
 import { type EstimateConfig, startBy, suggestSlot, totals } from "./estimate.js";
 import { BREAKDOWN_SYSTEM, Personalised, SPLIT_SYSTEM, SplitParts, buildPersonalisePrompt, mergePersonalised, numbersGrounded } from "./personalise.js";
@@ -405,7 +406,11 @@ export class BreakdownEngine {
       for (const t of this.d.store.openTasks()) {
         // Appointments close themselves once they are over (undo: POST /tasks/:id/reopen).
         if (isPastAppointment(t, now)) {
-          this.d.store.setTaskStatus(t.id, "done");
+          closeWithEvidence(
+            this.d.store,
+            { task_id: t.id, source: "calendar", kind: "attended", quote: `The time for "${t.title}" has passed`, url: t.url, ref: `appt:${t.due_at ?? ""}`, confidence: 0.9 },
+            now,
+          );
           this.d.log?.(`closed past appointment ${t.id}: ${t.title}`);
           continue;
         }

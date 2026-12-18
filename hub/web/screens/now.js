@@ -28,7 +28,7 @@ export function render(store, ctx) {
     </div>
     ${nextRow(t)}
     ${alerts.length ? headsUp(alerts, alerts.length - 1 + t.alerts.more) : ""}
-    ${questions.length ? `<div style="margin-top:16px">${questionCard(questions[0])}</div>` : ""}
+    ${questions.length ? `<div style="margin-top:16px">${questionCard(questions[0])}</div>` : doneCheckCard(t.done_checks?.[0])}
     <div class="nowfoot">
       <button class="linkbtn ink" type="button" data-tab="day" data-key="done-today">${TICK}Done today: ${done.length}</button>
       <span class="spacer"></span>
@@ -214,6 +214,18 @@ function headsUp(alerts, more) {
     ${more > 0 ? `<button class="linkbtn" type="button" data-tab="day" style="white-space:nowrap;padding:0">${more} more in Day</button>` : ""}
     <button class="btn plain small" type="button" data-action="alert-seen" data-id="${a.id}" aria-label="Dismiss ${esc(a.title)}">✕</button>
   </section>`;
+}
+
+/** "Did you finish …?" when the assistant saw a sign but wasn't sure. Answers are handled by the Done screen. */
+function doneCheckCard(c) {
+  if (!c) return "";
+  return `<div style="margin-top:16px"><section class="card ask" aria-label="Did you finish this?" style="padding:16px 20px">
+    <div style="font-size:15px;font-weight:500">Did you finish ${esc(c.title)}?</div>
+    ${c.quote ? `<div class="muted small">Saw: “${esc(c.quote)}”</div>` : ""}
+    <div class="row">
+      <button class="btn outline" type="button" data-action="done-yes" data-id="${c.id}">Yes, it's done</button>
+      <button class="btn plain" type="button" data-action="done-no" data-id="${c.id}">Not yet</button>
+    </div></section></div>`;
 }
 
 function questionCard(q) {

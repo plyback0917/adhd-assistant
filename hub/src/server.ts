@@ -54,6 +54,8 @@ import { googleExpiry, registerSetupRoutes } from "./setup/routes.js";
 import type { PermState } from "./setup/permissions.js";
 import { TaskHygiene } from "./tasks/hygiene.js";
 import { registerTaskHygieneRoutes } from "./tasks/routes.js";
+import { registerCompletionRoutes } from "./completion/routes.js";
+import { gmailSentConnector } from "./connectors/google/gmail-sent.js";
 
 export interface ServerOptions {
   googleAuth?: GoogleAuth;
@@ -157,6 +159,7 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
         intervalMs: config.gmailPollMinutes * 60_000,
         universityDomains: config.universityDomains,
       }),
+      gmailSentConnector(googleAuth, { intervalMs: config.gmailPollMinutes * 60_000, tz: () => config.timezone }),
       calendarConnector(googleAuth, { intervalMs: config.calendarPollMinutes * 60_000, timezone: () => config.timezone }),
       driveConnector(googleAuth, { intervalMs: config.drivePollMinutes * 60_000 }),
     ],
@@ -261,6 +264,7 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
 
   // Before the task routes, so its done-log hook sees /tasks/:id/done.
   registerFocusRoutes(app, { store, focus, alerts, now, tz: () => config.timezone });
+  registerCompletionRoutes(app, { store, now });
 
   app.get("/health", async () => ({ ok: true, google: googleAuth.status() }));
 
