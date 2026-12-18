@@ -59,6 +59,9 @@ import { gmailSentConnector } from "./connectors/google/gmail-sent.js";
 import { messagesConnector } from "./messages/connector.js";
 import { imessageReader, whatsappReader } from "./messages/readers.js";
 import { chatSetupItems } from "./messages/status.js";
+import { type PageFetcher, playwrightFetcher } from "./browser/fetcher.js";
+import { BrowseQueue } from "./browser/queue.js";
+import { browserSetupItems, browserStart, registerBrowserRoutes } from "./browser/routes.js";
 import { realMacEnv } from "./bootstrap/sources/mac/env.js";
 import path from "node:path";
 
@@ -79,6 +82,8 @@ export interface ServerOptions {
   siteFetch?: typeof fetch;
   /** Called when a site task is new or changed, e.g. to break it down into steps. */
   onSiteTaskChanged?: (taskId: number) => void;
+  /** The hidden browser (tests pass a fake; default is the installed Google Chrome). */
+  pageFetcher?: PageFetcher;
   /** Tailscale and permission probes (tests). */
   tailscale?: Tailscale;
   fullDisk?: () => PermState;
@@ -585,6 +590,24 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
   registerMemoryRoutes(app, { store, llm, embedder, worker: memory, now, tz: () => config.timezone });
   const moodleReaderFor = readers.find((r) => r.id === "moodle");
   registerBootstrapRoutes(app, { store, runner: bootstrap, googleAuth, moodleConnected: () => Boolean(moodleReaderFor?.connected()) });
+  // Background page reading in a hidden Chrome window, on sites he signed into once.
+  const pageFetcher = opts.pageFetcher ?? playwrightFetcher(path.resolve(config.browserProfileDir));
+  const browse = new BrowseQueue({
+    store,
+    alerts,
+    fetcher: pageFetcher,
+    now,
+    tz: () => config.timezone,
+    moodleUrl: config.moodleUrl,
+    cfg: { enabled: () => config.browserEnabled, batchMinutes: config.browserBatchMinutes, maxPerDay: config.browserMaxPagesPerDay },
+    onTaskChanged: (id) => opts.onSiteTaskChanged?.(id),
+    log: (m, err) => app.log.warn({ err }, m),
+    power: async () => {
+      const b = await readBattery();
+      return b ? { onBattery: Boolean(b.onBattery), percent: b.percent ?? null } : null;
+    },
+  });
+  registerBrowserRoutes(app, { queue: browse, now });
   registerSetupRoutes(app, {
     store,
     googleAuth,
@@ -602,7 +625,8 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
     now,
     fullDisk: opts.fullDisk,
     screenpipe: opts.screenpipe,
-    extraItems: () => chatSetupItems(store, macEnv, chatReaders, chatOn),
+    extraItems: () => [...chatSetupItems(store, macEnv, chatReaders, chatOn), ...browserSetupItems(browse, config.browserEnabled)],
+    extraStart: browserStart(browse, pageFetcher, now, (m, err) => app.log.warn({ err }, m)),
   });
   registerSiteRoutes(app, {
     readers,
@@ -653,6 +677,7 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
     }
     // Step lists for new or changed tasks (rules, instant), then at most one background model call.
     void breakdowns.tick().catch((err) => app.log.error({ err }, "breakdown tick failed"));
+    void browse.tick().catch((err) => app.log.error({ err }, "background reading failed"));
     await updateGuess(store, llm, alerts, t, tz, {
       everyMinutes: config.guessEveryMinutes,
       askBelow: config.guessAskBelow,
@@ -661,7 +686,7 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
     });
   };
 
-  return { app, store, llm, scheduler, alerts, googleAuth, checkGoogleAuth, minuteCheck, memory, bootstrap, breakdowns, focus };
+  return { app, store, llm, scheduler, alerts, googleAuth, checkGoogleAuth, minuteCheck, memory, bootstrap, breakdowns, focus, browse };
 }
 
 function escapeHtml(s: string) {
