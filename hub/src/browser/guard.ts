@@ -47,6 +47,12 @@ export function hostOf(url: string): string | null {
 
 export const hostIn = (host: string, list: string[]) => list.some((h) => host === h || host.endsWith(`.${h}`));
 
+/** Link shorteners and mail click-trackers: they only redirect, so they're never a site to sign into. */
+const TRACKERS = /(^|\.)(c\.gle|goo\.gl|bit\.ly|t\.co|tinyurl\.com|ow\.ly|buff\.ly|lnkd\.in|rebrand\.ly|mailchi\.mp|list-manage\.com|sendgrid\.net|mailgun\.[a-z.]+|mandrillapp\.com|sparkpostmail\.com|hubspotlinks\.com|hs-sites\.com|exacttarget\.com|rs6\.net|cmail\d*\.com|createsend\d*\.com|awstrack\.me|clicks?\.[a-z0-9-]+\.[a-z.]+|links?\.[a-z0-9-]+\.[a-z.]+|email\.[a-z0-9-]+\.[a-z.]+|e\.[a-z0-9-]+\.[a-z.]+|track\.[a-z0-9-]+\.[a-z.]+)$/;
+export function isTracker(host: string): boolean {
+  return TRACKERS.test(host) || /^(mailgun|em\d*|url\d*|click|links?|track(ing)?)\./.test(host);
+}
+
 export function neverRead(host: string): boolean {
   return NEVER.some((r) => r.test(host)) || BANKING.test(host);
 }

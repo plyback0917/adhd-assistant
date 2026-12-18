@@ -157,6 +157,21 @@ describe("background reading", () => {
   });
 });
 
+describe("which sites it offers", () => {
+  it("only QMplus and sites open tasks link to; never shorteners, trackers or promo links", async () => {
+    const { store, q } = make({});
+    store.upsertTask({ title: "Siemens application", due_at: "2026-12-22T12:00:00Z", source: "gmail", source_ref: "g1", url: "https://jobs.siemens.com/careers/job/123" });
+    store.upsertTask({ title: "Check link", due_at: "2026-12-22T12:00:00Z", source: "gmail", source_ref: "g2", url: "https://c.gle/abc" });
+    store.upsertTask({ title: "Tracker", due_at: "2026-12-22T12:00:00Z", source: "gmail", source_ref: "g3", url: "https://mailgun.shortlister.com/c/xyz" });
+    // An old suggestion from a promo email goes away; one he signed into stays.
+    q.sites.suggest("https://www.netflix.com/");
+    q.sites.suggest("https://upbit.com/");
+    q.sites.setState("upbit.com", "connected", NOW);
+    q.suggestSites();
+    expect(q.sites.sites().map((s) => s.id).sort()).toEqual(["qmul.ac.uk", "siemens.com", "upbit.com"]);
+  });
+});
+
 describe("hub wiring", () => {
   it("boots without Chrome, lists sites in Connections and starts a sign-in window", async () => {
     const fakeLlm: Llm = { name: "fake", triage: async () => null, plan: async () => "", json: async () => null };

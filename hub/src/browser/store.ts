@@ -111,6 +111,16 @@ export class BrowserStore {
     return this.site(id);
   }
 
+  /** Forgets suggestions he never signed into that nothing points at any more. */
+  dropStaleSuggestions(keep: Set<string>) {
+    for (const s of this.sites()) {
+      if (s.state === "suggested" && !keep.has(s.id)) {
+        this.db.prepare(`DELETE FROM browser_sites WHERE id=? AND state='suggested'`).run(s.id);
+        this.db.prepare(`DELETE FROM browse_pages WHERE site_id=?`).run(s.id);
+      }
+    }
+  }
+
   setState(id: string, state: BrowserSite["state"], now: Date, err: string | null = null) {
     const t = now.toISOString();
     this.db
