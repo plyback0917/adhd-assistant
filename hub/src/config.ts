@@ -47,6 +47,16 @@ export const config = {
   calendarPollMinutes: num(process.env.CALENDAR_POLL_MINUTES, 10),
   drivePollMinutes: num(process.env.DRIVE_POLL_MINUTES, 30),
   gmailTriagePerPoll: num(process.env.GMAIL_TRIAGE_PER_POLL, 8),
+  // Chats read on this Mac (read-only, never sent from): WhatsApp's own database and Messages.
+  whatsappEnabled: process.env.WHATSAPP_ENABLED !== "0",
+  imessageLive: process.env.IMESSAGE_LIVE !== "0",
+  messagesPollMinutes: num(process.env.MESSAGES_POLL_MINUTES, 5),
+  messagesLlmPerHour: num(process.env.MESSAGES_LLM_PER_HOUR, 20),
+  // Background page reading in a hidden Chrome window with its own sign-ins (read-only).
+  browserEnabled: process.env.BROWSER_ENABLED !== "0",
+  browserProfileDir: process.env.BROWSER_PROFILE_DIR ?? "./data/browser-profile",
+  browserBatchMinutes: num(process.env.BROWSER_BATCH_MINUTES, 30),
+  browserMaxPagesPerDay: num(process.env.BROWSER_MAX_PAGES_PER_DAY, 40),
   universityDomains: (process.env.UNIVERSITY_DOMAINS ?? "qmul.ac.uk")
     .split(",")
     .map((s) => s.trim().toLowerCase())

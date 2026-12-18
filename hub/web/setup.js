@@ -138,6 +138,10 @@ export async function start(id) {
       ? { id, kind: "waiting", note: r.note || waitingNote(id) }
       : { id, kind: "mac", note: "Open the assistant on your Mac to do this." };
     if (ok) watch(10);
+  } else if (r.kind === "waiting") {
+    // A sign-in window opened on the Mac (e.g. the background browser): wait for it to finish.
+    setup.pending = { id, kind: "waiting", note: r.note || waitingNote(id) };
+    watch(10);
   } else if (r.kind === "qr") {
     setup.pending = { id, kind: "qr", qr_svg: r.qr_svg, pair_url: r.pair_url, code: r.code, expires_at: r.expires_at };
     pairWatch();

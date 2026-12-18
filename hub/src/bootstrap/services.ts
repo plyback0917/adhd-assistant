@@ -27,7 +27,7 @@ export const SERVICES: ServiceDef[] = [
   { id: "trello", name: "Trello", category: "tasks", domains: ["trello.com"], connect: "oauth", gives: "boards" },
   { id: "slack", name: "Slack", category: "chat", domains: ["slack.com"], apps: ["Slack"], connect: "oauth", gives: "messages addressed to you" },
   { id: "discord", name: "Discord", category: "chat", domains: ["discord.com", "discordapp.com"], apps: ["Discord"], connect: "browser", gives: "mentions" },
-  { id: "whatsapp", name: "WhatsApp", category: "chat", domains: ["whatsapp.com", "web.whatsapp.com"], apps: ["WhatsApp"], connect: "local", gives: "who you talk to" },
+  { id: "whatsapp", name: "WhatsApp", category: "chat", domains: ["whatsapp.com", "web.whatsapp.com"], apps: ["WhatsApp"], connect: "local", gives: "requests, promises and plans from your chats (read on this Mac, never sent from)" },
   { id: "kakaotalk", name: "KakaoTalk", category: "chat", domains: ["kakao.com", "kakaocorp.com"], apps: ["KakaoTalk"], connect: "none" },
   { id: "telegram", name: "Telegram", category: "chat", domains: ["telegram.org", "web.telegram.org"], apps: ["Telegram"], connect: "none" },
   { id: "instagram", name: "Instagram", category: "social", domains: ["instagram.com"], connect: "none" },
