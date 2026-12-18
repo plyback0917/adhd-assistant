@@ -318,6 +318,36 @@ Templates by task type (essay/report, problem sheet, quiz, reading, exam revisio
 
 Routes: `GET /tasks/:id/breakdown`, `POST|DELETE /tasks/:id/steps/:n/done`, `POST /tasks/:id/steps/:n/split` ("Too big"), `POST /tasks/:id/stuck`, `POST /tasks/:id/breakdown/undo`, `POST /tasks/:id/breakdown/refresh`. Other parts of the hub call `requestBreakdown(taskId)` from `hub/src/breakdown/index.ts`. Settings: `BREAKDOWN_MODEL=0` (rules only), `BREAKDOWN_MAX_PER_HOUR`, `BREAKDOWN_DAILY_MINUTES`, `BREAKDOWN_DAY_START`/`_END`, `BREAKDOWN_HIGH_FOCUS=10-13`.
 
+## Knowing what's done, chats and background reading
+
+**What's done.** Whenever the assistant closes a task by itself it keeps the proof: QMplus showing
+"Submitted", a receipt or confirmation email, a reply or file you sent (Gmail sent mail, WhatsApp,
+Messages), a page saying "Submitted for grading", or an appointment whose time has passed. The Done
+screen (More, then Done) lists each one with where it saw it and an Undo. Undo (or Reopen anywhere)
+sticks: the same sign never closes that task again. When a sign is weak it asks one "Did you finish
+...?" instead (at most 3 a day, 09:00-22:00, never during a focus block). `GET /completions`,
+`POST /completions/:id/answer {answer: yes|no}`, `POST /completions/:id/undo`.
+
+**WhatsApp and Messages.** The hub reads the WhatsApp Mac app's own database
+(`~/Library/Group Containers/group.net.whatsapp.WhatsApp.shared/ChatStorage.sqlite`) and Messages'
+`chat.db`, read-only, every 5 minutes and only when they changed. Install WhatsApp for Mac and link it
+to your phone once; Full Disk Access for node covers the rest. Chats with a request, a promise, a time
+or a link go to the local model; what you said you'd do becomes a promise, what others ask becomes a
+request, and what you send closes the matching promise. It never sends anything and keeps no message
+text (only a quote of up to 160 characters on a task). Settings: `WHATSAPP_ENABLED`, `IMESSAGE_LIVE`,
+`MESSAGES_POLL_MINUTES`, `MESSAGES_LLM_PER_HOUR`.
+
+**Background reading.** A hidden Google Chrome window (playwright-core, your installed Chrome, its own
+profile in `data/browser-profile`) reads pages on sites you signed into once from Connections ("Sign in
+once" opens a Chrome window; sign in, close it). It fills in tasks' briefs from the page they link to,
+re-checks pages of tasks due within a week for "Submitted"/"Paid", and watches pages you ask it to
+(`POST /browser/watch {url}`). Read-only by design: only GET requests, never leaves the site, refuses
+links that look like actions (sign out, unsubscribe, confirm, RSVP, pay), stops and asks you to sign in
+again when a site signs it out, and never reads Google, Apple, WhatsApp or banking sites. At most 8 pages
+every 30 minutes and 40 a day, never on battery below 30%. Page text is not kept (only a hash), except
+as a task's brief. `GET /browser/status`. Settings: `BROWSER_ENABLED`, `BROWSER_BATCH_MINUTES`,
+`BROWSER_MAX_PAGES_PER_DAY`, `BROWSER_PROFILE_DIR`.
+
 ## Privacy
 
 - Everything stays on this Mac: Screenpipe, the hub and the model all run locally. The hub listens on 127.0.0.1 only.
