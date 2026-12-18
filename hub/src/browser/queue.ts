@@ -5,7 +5,7 @@ import { detectCompletion } from "../completion/detect.js";
 import { propose } from "../completion/store.js";
 import { cap } from "../sites/text.js";
 import type { PageFetcher, PageResult } from "./fetcher.js";
-import { hostOf, mayOpen, neverRead } from "./guard.js";
+import { hostOf, isTracker, mayOpen, neverRead } from "./guard.js";
 import { type BrowsePage, BrowserStore, baseDomain } from "./store.js";
 
 export interface QueueCfg {
@@ -56,27 +56,35 @@ export class BrowseQueue {
     this.sites = new BrowserStore(d.store.db);
   }
 
-  /** Finds sites worth offering: QMplus, and sites his open tasks and recent mail link to. */
+  /**
+   * Finds sites worth offering: QMplus, and sites that open tasks link to (twice or more, or once
+   * when the task is due within two weeks). Mail links alone aren't enough: promo mail, link
+   * shorteners and click trackers made poor suggestions. Suggestions he never signed into are
+   * dropped once nothing points at them any more.
+   */
   suggestSites() {
     const { store } = this.d;
-    if (this.d.moodleUrl) this.sites.suggest(this.d.moodleUrl, "QMplus pages", ["login.microsoftonline.com"]);
+    const now = this.d.now().getTime();
+    const wanted = new Set<string>();
+    if (this.d.moodleUrl) {
+      const s = this.sites.suggest(this.d.moodleUrl, "QMplus pages", ["login.microsoftonline.com"]);
+      if (s) wanted.add(s.id);
+    }
     const counts = new Map<string, { n: number; origin: string }>();
-    const add = (url: string, weight: number) => {
-      const host = hostOf(url);
-      if (!host || neverRead(host)) return;
+    for (const t of store.openTasks()) {
+      const host = t.url ? hostOf(t.url) : null;
+      if (!host || neverRead(host) || isTracker(host)) continue;
       const id = baseDomain(host);
-      const c = counts.get(id) ?? { n: 0, origin: new URL(url).origin };
-      c.n += weight;
+      const c = counts.get(id) ?? { n: 0, origin: new URL(t.url!).origin };
+      c.n += t.due_at && Date.parse(t.due_at) - now < 14 * 86400_000 ? LINK_HOST_MIN : 1;
       counts.set(id, c);
-    };
-    for (const t of store.openTasks()) if (t.url) add(t.url, LINK_HOST_MIN);
-    const since = new Date(this.d.now().getTime() - 14 * 86400_000).toISOString();
-    const mail = store.db
-      .prepare(`SELECT body FROM items WHERE kind='mail' AND verdict IN ('urgent','triage') AND occurred_at >= ? AND body IS NOT NULL LIMIT 300`)
-      .all(since) as Array<{ body: string }>;
-    for (const m of mail) for (const u of new Set(m.body.match(/https:\/\/[^\s<>")\]]+/g) ?? [])) add(u, 1);
+    }
     const top = [...counts.entries()].filter(([, c]) => c.n >= LINK_HOST_MIN).sort((a, b) => b[1].n - a[1].n).slice(0, 6);
-    for (const [, c] of top) this.sites.suggest(c.origin);
+    for (const [, c] of top) {
+      const s = this.sites.suggest(c.origin);
+      if (s) wanted.add(s.id);
+    }
+    this.sites.dropStaleSuggestions(wanted);
   }
 
   /** Queues the pages worth reading now (cheap; no browser). */
