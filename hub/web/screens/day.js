@@ -1,5 +1,5 @@
 import { cap, catColor, catLabel, dur, esc, hm, shortDay, sureness } from "../util.js";
-import { alertsCard, planCard } from "./now.js";
+import { alertsCard } from "./now.js";
 
 // The day as a bar and a list, plus every guess so you can confirm or correct it. No scores.
 
@@ -120,8 +120,7 @@ function todayCards(store) {
   const h = store.hidden;
   const alerts = t.alerts.items.filter((a) => !h.alerts.has(a.id));
   const done = t.done_today ?? [];
-  return `${planCard(t, h)}
-    ${alerts.length ? alertsCard(alerts, t.alerts.more) : ""}
+  return `    ${alerts.length ? alertsCard(alerts, t.alerts.more) : ""}
     <section class="card" aria-label="Done today" id="done-today">
       <h2>Done today</h2>
       ${

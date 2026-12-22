@@ -4,8 +4,8 @@ import { bar, disc } from "../timer.js";
 import * as feedback from "../feedback.js";
 import * as work from "./work.js";
 
-// The first screen, cut to three things: the one focus, the next thing in time, and one heads-up.
-// Everything else (the plan, the rest of the alerts, the day so far) lives in Day.
+// The first screen: a short briefing, the one focus, what comes after it, the next thing in time
+// and one heads-up. The full ranked list is the To do tab; the rest of the alerts live in Day.
 
 let otherOpenFor = null; // question id whose "Something else" box is open
 
@@ -21,11 +21,13 @@ export function render(store, ctx) {
   const done = t.done_today ?? [];
   return `
   <div class="narrow">
+    ${briefingBlock(t)}
     <div class="col">
       ${reconnectCard(store.setup)}
       ${bootstrapCard(store.bootstrap)}
       ${focusCard(t, h)}
     </div>
+    ${thenRow(t, h)}
     ${nextRow(t)}
     ${alerts.length ? headsUp(alerts, alerts.length - 1 + t.alerts.more) : ""}
     ${questions.length ? `<div style="margin-top:16px">${questionCard(questions[0])}</div>` : doneCheckCard(t.done_checks?.[0])}
@@ -36,6 +38,27 @@ export function render(store, ctx) {
     </div>
     <p class="muted small" style="margin:4px 4px 0">Nothing is sent or paid without your tap.</p>
   </div>`;
+}
+
+/** A few spoken-style lines on the situation: what's on, the one thing and why, what follows. */
+function briefingBlock(t) {
+  const b = t.briefing;
+  if (!b?.lines?.length) return "";
+  return `<section class="briefing" aria-label="Briefing">
+    <p class="briefing-hi">${esc(b.greeting)}</p>
+    ${b.lines.map((l) => `<p>${esc(l)}</p>`).join("")}
+  </section>`;
+}
+
+/** The next one or two after the focus, by name, with a way to the whole list. */
+function thenRow(t, hidden) {
+  const items = (t.up_next ?? []).filter((r) => !hidden.tasks.has(r.id));
+  if (!items.length) return "";
+  return `<section class="then" aria-label="Then">
+    <span class="eyebrow">Then</span>
+    <ul>${items.map((r) => `<li><span class="then-title">${esc(r.title_short)}</span>${r.time ? ` <span class="chip time">${esc(r.time.text)}</span>` : ""}</li>`).join("")}</ul>
+    <button class="linkbtn" type="button" data-tab="todo" data-key="see-all">See the list</button>
+  </section>`;
 }
 
 const TICK = `<svg class="tick" viewBox="0 0 14 14" aria-hidden="true"><path d="M2.5 7.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
@@ -96,7 +119,7 @@ function focusCard(t, hidden) {
   const b = f.breakdown && f.breakdown.steps_total ? f.breakdown : null;
   const s = b?.step ?? null;
   const step = s ? "" : f.first_step || (r?.summary && !where ? r.summary : "");
-  const why = { doing: "", plan: "first on today's plan", due: "most important now" }[f.why] ?? "";
+  const why = f.why === "doing" ? "" : f.why === "plan" ? "first on today's plan" : "most important now";
   const doneBtn = (filled) =>
     `<button class="btn ${filled ? "primary" : "plain"}" type="button" data-action="task-done" data-id="${f.id}" data-key="done">Mark done</button>`;
   // One filled button. With steps: opening the thing is the 2-minute starter, after that it's "Done step".
@@ -129,8 +152,9 @@ function focusCard(t, hidden) {
     <div class="muted">${doingLine(t)}</div>
     <div>
       <div class="eyebrow">Focus${why ? ` · ${why}` : ""}</div>
-      <h1 class="focus-title">${esc(f.title)}</h1>
-      ${f.due_at ? `<div class="due">${esc(dueText(f.due_at, new Date(t.now)))}${b?.start_by?.label ? ` · ${esc(b.start_by.label)}` : ""}</div>` : ""}
+      <h1 class="focus-title" title="${esc(f.title)}">${esc(f.title_short || f.title)}</h1>
+      ${f.due_at ? `<div class="due">${esc(f.time_text || dueText(f.due_at, new Date(t.now)))}${b?.start_by?.label ? ` · ${esc(b.start_by.label)}` : ""}</div>` : ""}
+      ${f.reason ? `<div class="muted focus-why">${esc(f.reason.split(" · ").slice(f.due_at ? 1 : 0).join(" · "))}</div>` : ""}
     </div>
     ${well || timer.disc ? `<div class="focus-mid">${timer.disc}${well}</div>` : ""}
     ${timer.bar}
@@ -211,7 +235,7 @@ function headsUp(alerts, more) {
   return `<section class="headsup ${a.severity === "high" ? "high" : ""}" aria-label="Heads up">
     <span class="mark" aria-hidden="true"></span>
     <div class="body"><span style="font-weight:600">${esc(a.title)}</span>${a.body ? ` <span class="muted" style="font-size:15px">${esc(a.body)}</span>` : ""}${a.url ? ` <a href="${esc(a.url)}" target="_blank" rel="noopener">Open</a>` : ""}</div>
-    ${more > 0 ? `<button class="linkbtn" type="button" data-tab="day" style="white-space:nowrap;padding:0">${more} more in Day</button>` : ""}
+    ${more > 0 ? `<button class="linkbtn" type="button" data-tab="day" style="white-space:nowrap;padding:0">More in Day</button>` : ""}
     <button class="btn plain small" type="button" data-action="alert-seen" data-id="${a.id}" aria-label="Dismiss ${esc(a.title)}">✕</button>
   </section>`;
 }
@@ -245,40 +269,6 @@ function questionCard(q) {
             <span class="spacer"></span><span class="muted small hide-phone">Guess, ${Math.round(q.confidence * 100)}% sure</span>
           </div>`
     }
-  </section>`;
-}
-
-export function planCard(t, hidden) {
-  const p = t.plan;
-  const head = `<div class="row base"><h2>Today</h2><span class="spacer"></span><span class="muted small">${
-    t.plan_running ? "Writing today's plan…" : p ? `planned ${hm(p.generated_at)}` : ""
-  }</span></div>`;
-  if (!p) {
-    return `<section class="card" aria-label="Today's plan">${head}
-      <p class="empty" style="margin:0">${t.plan_running ? "This takes a minute or two on the Mac. It appears here by itself." : "No plan yet today."}</p>
-      ${t.plan_running ? "" : `<div><button class="btn plain small" type="button" data-action="plan-refresh" style="padding-left:0">Plan my day</button></div>`}
-    </section>`;
-  }
-  const focusId = t.focus?.id;
-  const items = p.today
-    .filter((i) => !(i.task_id && hidden.tasks.has(i.task_id)))
-    .map((i) => {
-      const isNow = i.task_id && i.task_id === focusId;
-      const check = i.task_id
-        ? `<button class="check ${isNow ? "now" : ""}" type="button" data-action="task-done" data-id="${i.task_id}" aria-label="Mark ${esc(i.title)} done"></button>`
-        : `<span class="check" aria-hidden="true" style="border-style:dashed"></span>`;
-      return `<li class="item ${isNow ? "now" : ""}">${check}<div><div class="t">${esc(i.title)}</div>${
-        i.first_step ? `<div class="muted">${esc(cap(i.first_step))}</div>` : ""
-      }</div></li>`;
-    })
-    .join("");
-  const wait = p.can_wait.length
-    ? `<details><summary class="muted" style="cursor:pointer;color:var(--link);font-weight:500;font-size:14px">Can wait (${p.can_wait.length})</summary>
-        <ul class="list" style="margin-top:8px">${p.can_wait.map((c) => `<li class="muted">${esc(c)}</li>`).join("")}</ul></details>`
-    : "";
-  return `<section class="card" aria-label="Today's plan">${head}
-    ${items ? `<ul class="list">${items}</ul>` : `<p class="empty" style="margin:0">Nothing must happen today.</p>`}
-    <div class="row">${wait}<span class="spacer"></span><button class="btn plain small" type="button" data-action="plan-refresh">Re-plan</button></div>
   </section>`;
 }
 

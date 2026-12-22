@@ -13,7 +13,26 @@ export interface BriefingInput {
   tidied: boolean;
 }
 
-const lower = (s: string) => (/^[A-Z][a-z]/.test(s) ? s.charAt(0).toLowerCase() + s.slice(1) : s);
+const VERB = /^(prepare|write|submit|finish|complete|review|send|reply|call|pay|book|check|verify|apply|confirm|clarify|read|start|make|fix|upload|download|contact|create|log|finish|ask|tell|email|text|pick|collect|go)\b/i;
+/** "Prepare the report" reads as "prepare the report" mid-sentence; names and codes keep their case. */
+const lower = (s: string) => (VERB.test(s) ? s.charAt(0).toLowerCase() + s.slice(1) : s);
+const isTask = (s: string) => VERB.test(s);
+
+/** "the EMS515U Python-based report. It's worth 40% and was due 11 Dec, but a late hand-in may still count." */
+function topLine(r: Ranked): string {
+  const name = isTask(r.title_short) ? lower(r.title_short) : `the ${r.context && !r.title_short.includes(r.context) ? `${r.context} ` : ""}${r.title_short}`;
+  const facts: string[] = [];
+  if (r.weight !== null) facts.push(`worth ${r.weight}%`);
+  if (r.time) facts.push(r.time.text.charAt(0).toLowerCase() + r.time.text.slice(1));
+  let s = `First priority: ${name}.`;
+  // "It's worth 40% and due tomorrow", "It was due 11 Dec", "It closes Fri".
+  if (facts.length) s += ` It${/^(was|closed|closes)/.test(facts[0]) ? "" : "'s"} ${facts.join(" and ").replace(/ and was due/, " and was due")}`;
+  if (r.flags.overdue && r.kind === "coursework" && !r.flags.check) s += facts.length ? ", but a late hand-in may still count." : " A late hand-in may still count.";
+  else if (facts.length) s += ".";
+  const asked = r.why.split(" · ").find((p) => / asked /.test(p));
+  if (asked) s += ` ${asked}.`;
+  return s;
+}
 const hhmm = (iso: string, tz: string) =>
   new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(iso));
 
@@ -38,13 +57,12 @@ export function buildBriefing(b: BriefingInput): { greeting: string; lines: stri
   // 2. The one thing.
   const top = b.ranked.find((r) => r.tier === "now");
   if (top) {
-    const why = top.why.replace(/ · still relevant\?$/, "");
-    lines.push(`The one that matters most is ${lower(top.title_short)}: ${lower(why)}.`);
+    lines.push(topLine(top));
   } else lines.push("Nothing is pressing. A good moment to get ahead.");
 
   // 3. What follows, by name, and reassurance.
   const after = b.ranked.find((r) => r.tier === "today" && r.id !== top?.id) ?? b.ranked.find((r) => r.tier === "week");
-  if (after && top) lines.push(`After that, ${lower(after.title_short)}. The rest can wait.`);
+  if (after && top) lines.push(`After that, ${isTask(after.title_short) ? lower(after.title_short) : `the ${after.title_short}`}. Everything else can wait.`);
   else if (b.tidied) lines.push("I cleared out old messages and things that had already closed. They're under Tidied away if you want one back.");
   return { greeting, lines: lines.slice(0, 3) };
 }

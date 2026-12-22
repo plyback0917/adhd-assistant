@@ -21,6 +21,8 @@ export interface Ranked {
   /** Course code or organisation, when there is one. */
   context: string | null;
   kind: Kind;
+  /** Share of the module mark, for coursework and exams. */
+  weight: number | null;
   score: number;
   tier: Tier;
   time: { label: "due" | "was_due" | "closes" | "closed"; at: string; text: string } | null;
@@ -109,6 +111,8 @@ function sourceDecay(source: string): number {
 /** "EMS515U 2026/27: SEQ001 - CWK - Python-based report (40%) - Due 11 Dec" -> "Python-based report". */
 export function shortTitle(title: string): string {
   let s = title
+    .replace(/^apply:\s*/i, "Apply for ")
+    .replace(/^(enter|clarify|submit|review|complete):\s*/i, "$1 ")
     .replace(/^[A-Z]{3}\d{3,4}[A-Z]?(\s+\d{4}\/\d{2})?\s*[:\-–]\s*/i, "")
     .replace(/^(SEQ\s*\d+\s*[-–]\s*)?(CWK\s*[-–]\s*)?/i, "")
     .replace(/\s*\(\s*\d{1,3}\s*%\s*\)/g, "")
@@ -236,6 +240,7 @@ export function rank(tasks: Task[], o: RankInput): Ranked[] {
           title_short: shortTitle(t.title),
           context,
           kind,
+          weight,
           score,
           tier: "later" as Tier,
           time,

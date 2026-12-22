@@ -4,6 +4,7 @@ import * as work from "./screens/work.js";
 import * as settings from "./screens/settings.js";
 import * as now from "./screens/now.js";
 import * as day from "./screens/day.js";
+import * as todo from "./screens/todo.js";
 import * as privacy from "./screens/privacy.js";
 import * as memory from "./screens/memory.js";
 import * as done from "./screens/done.js";
@@ -114,6 +115,8 @@ export function refresh() {
       }
       store.today = today;
       store.error = null;
+      // The ranked to-do list: a cheap read, so it rides along with each poll.
+      store.priorities = await api("/priorities").catch(() => store.priorities ?? null);
       // The first-launch sweep (another part of the hub) may not exist yet; ignore it if so.
       if (!store.bootstrap || store.bootstrap.state !== "done") {
         store.bootstrap = await api("/bootstrap/status").catch(() => null);
@@ -238,12 +241,14 @@ export function reportError(err) {
 prefs.apply();
 
 /**
- * Three or four tabs, no more: Now, Day, Capture (iPhone) and More. Everything else sits under
- * More. `primary` marks the ones in the tab bar; "work" has no tab, it opens from Now.
+ * Three or four tabs, no more: Now, To do, Day, Capture (iPhone) and More. On the phone Day moves
+ * under More, so the bar keeps four. `primary` marks the ones in the tab bar; "work" has no tab,
+ * it opens from Now.
  */
 const tabs = [
   { id: "now", label: "Now", screen: now, primary: true },
-  { id: "day", label: "Day", screen: day, primary: true },
+  { id: "todo", label: "To do", screen: todo, primary: true },
+  { id: "day", label: "Day", screen: day, primary: true, desktopOnly: true },
   { id: "done", label: "Done", screen: done },
   { id: "memory", label: "Memory", screen: memory },
   { id: "connections", label: "Connections", mount: (el, c) => connections.mount(el, c) },
@@ -259,7 +264,7 @@ const tabs = [
 export function addTabs(extra) {
   for (const t of extra) {
     if (tabs.some((x) => x.id === t.id)) continue;
-    if (t.id === "capture") tabs.splice(2, 0, { ...t, primary: true });
+    if (t.id === "capture") tabs.splice(tabs.findIndex((x) => x.id === "day") + 1, 0, { ...t, primary: true });
     else tabs.splice(tabs.findIndex((x) => x.id === "privacy"), 0, t);
   }
   drawTabs();
@@ -275,13 +280,16 @@ let moreOpen = false;
 function drawTabs() {
   const cur = current === "work" ? "now" : current;
   const tab = (t) => `<button type="button" data-tab="${esc(t.id)}" ${t.id === cur ? 'aria-current="page"' : ""}>${esc(t.label)}</button>`;
-  const inMore = tabs.some((t) => !t.primary && !t.hidden && t.id === cur);
+  const phone = isPhone();
+  const inBar = (t) => t.primary && !(phone && t.desktopOnly);
+  const inMore = tabs.some((t) => !inBar(t) && !t.hidden && t.id === cur);
   const moreBtn = `<button type="button" data-action="more" aria-haspopup="menu" aria-expanded="${moreOpen}" ${inMore ? 'aria-current="page"' : ""}>${
     inMore ? esc(tabs.find((t) => t.id === cur).label) : "More"
   }</button>`;
   const primary = tabs.filter((t) => t.primary).map(tab).join("");
+  const phonePrimary = tabs.filter((t) => t.primary && !t.desktopOnly).map(tab).join("");
   document.getElementById("tabs").innerHTML = `${primary}<span class="more-wrap">${moreBtn}${moreOpen && !isPhone() ? moreMenu("more-menu") : ""}</span>`;
-  document.getElementById("bottom-tabs").innerHTML = `${primary}${moreBtn}`;
+  document.getElementById("bottom-tabs").innerHTML = `${phonePrimary}${moreBtn}`;
   let sheet = document.getElementById("more-sheet");
   if (moreOpen && isPhone()) {
     if (!sheet) {
@@ -299,7 +307,7 @@ const isPhone = () => window.matchMedia("(max-width: 860px)").matches;
 
 function moreMenu(cls) {
   const items = tabs
-    .filter((t) => !t.primary && !t.hidden)
+    .filter((t) => (!t.primary || (cls === "sheet" && t.desktopOnly)) && !t.hidden)
     .map((t) => `<button type="button" role="menuitem" data-tab="${esc(t.id)}" ${t.id === current ? 'aria-current="page"' : ""}>${esc(t.label)}</button>`)
     .join("");
   return `<div class="${cls}" role="menu" aria-label="More screens">${cls === "sheet" ? '<div class="grab" aria-hidden="true"></div>' : ""}${items}</div>`;

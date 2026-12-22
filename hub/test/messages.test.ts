@@ -174,3 +174,52 @@ describe("chats into tasks", () => {
     expect(chatSetupItems(store, macEnv(empty), [R.whatsappReader(macEnv(empty))], () => true)[0].state).toBe("unavailable");
   });
 });
+
+describe("old messages", () => {
+  it("a message from years ago that arrives late (history sync) never becomes a task", async () => {
+    const { home, file } = whatsappHome();
+    const llm = fakeLlm(RESULT);
+    const { store, conn, ctx } = make(llm, home);
+    await conn.poll(ctx);
+    const calls = llm.calls.length;
+    const db = new Database(file);
+    db.prepare(`INSERT INTO ZWAMESSAGE (Z_PK, ZTEXT, ZISFROMME, ZMESSAGEDATE, ZCHATSESSION, ZSTANZAID) VALUES (?,?,?,?,?,?)`).run(
+      9, "wanna play basketball at 4ish tomorrow?", 0, core("2024-06-12T18:39:00Z"), 1, "OLD",
+    );
+    db.close();
+    await conn.poll(ctx);
+    expect(llm.calls.length).toBe(calls);
+    expect(store.openTasks().some((t) => /basketball/i.test(t.title))).toBe(false);
+  });
+
+  it("does not read the same chat again when nothing new came in", async () => {
+    const { home } = whatsappHome();
+    const llm = fakeLlm(RESULT);
+    const { conn, ctx, store } = make(llm, home);
+    await conn.poll(ctx);
+    // Force a re-read from the start: the per-chat mark still skips it.
+    store.setState("mac.whatsapp.cursor", "0");
+    store.setState("mac.whatsapp.stat", "");
+    await conn.poll(ctx);
+    expect(llm.calls).toHaveLength(1);
+  });
+
+  it("relative times are read from when the message was sent", async () => {
+    const { home } = whatsappHome();
+    const nowIso: string[] = [];
+    const llm: Llm = {
+      name: "fake",
+      triage: async (_e, n) => {
+        nowIso.push(n);
+        return { reason: "x", category: "can_wait", tasks: [{ title: "Reply to old message", due_at: null, evidence: "old message" }] };
+      },
+      plan: async () => "",
+      json: async () => null,
+    };
+    const { store, conn, ctx } = make(llm, home);
+    await conn.poll(ctx);
+    expect(nowIso[0]).toBe("2026-12-18T10:01:00.000Z");
+    void store;
+  });
+});
+

@@ -151,6 +151,7 @@ export function buildToday(deps: UiDeps, skip: ReadonlySet<number> = new Set()) 
         why: focusWhy,
         reason: rankOf.get(focusTask.id)?.why ?? null,
         title_short: rankOf.get(focusTask.id)?.title_short ?? focusTask.title,
+        time_text: rankOf.get(focusTask.id)?.time?.text ?? null,
         first_step: focusPlan?.first_step ?? null,
         resume: store.latestResumePoint(focusTask.id),
         breakdown: deps.breakdowns ? deps.breakdowns.view(focusTask, t) : null,
