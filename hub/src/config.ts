@@ -33,6 +33,8 @@ export const config = {
   ollamaUrl: process.env.OLLAMA_URL ?? "http://127.0.0.1:11434",
   ollamaTriageModel: process.env.OLLAMA_TRIAGE_MODEL ?? "qwen3.5:9b",
   ollamaPlanModel: process.env.OLLAMA_PLAN_MODEL ?? "qwen3.5:9b",
+  // First name used in the Now briefing ("Good morning, Scott."); none if unset.
+  ownerName: process.env.OWNER_NAME ?? "",
   // Follows the Mac's clock (e.g. London -> Seoul) unless TZ_NAME pins it.
   get timezone() {
     return localTimezone();

@@ -9,7 +9,8 @@ const APP_ROUTES: Array<[string, RegExp]> = [
   ["POST", /^\/plan\/refresh$/],
   ["GET", /^\/plan\/today$/],
   ["GET", /^\/tasks$/],
-  ["POST", /^\/tasks\/\d+\/(done|reopen)$/],
+  ["POST", /^\/tasks\/\d+\/(done|reopen|drop|keep)$/],
+  ["GET", /^\/priorities$/],
   // Step lists and focus sessions ("Work with me"), so the phone can run them too
   ["GET", /^\/tasks\/\d+\/breakdown$/],
   ["POST", /^\/tasks\/\d+\/steps\/\d+\/(done|split)$/],

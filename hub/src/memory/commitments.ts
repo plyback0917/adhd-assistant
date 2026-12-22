@@ -1,3 +1,4 @@
+import { admit } from "../tasks/intake.js";
 import { cleanDue, normaliseTitle, titleRef } from "../agent/apply-triage.js";
 import type { Store } from "../db.js";
 import type { Alerts } from "../sync/alerts.js";
@@ -31,8 +32,13 @@ export function recordCommitments(
   taskIds: number[],
   o: { source: string; direction: "promised" | "asked"; said_at: string; item_id?: number | null; who?: string | null },
 ): number[] {
-  return tasks.map((t, i) =>
-    store.memory.addCommitment({
+  return tasks.map((t, i) => {
+    // The same task re-read from a chat: one open commitment per task and direction is enough.
+    const existing = taskIds[i]
+      ? (store.db.prepare(`SELECT id FROM commitments WHERE task_id=? AND direction=? AND status='open' LIMIT 1`).get(taskIds[i], o.direction) as { id: number } | undefined)
+      : undefined;
+    if (existing) return existing.id;
+    return store.memory.addCommitment({
       text: t.title,
       direction: o.direction,
       who: o.who ?? null,
@@ -42,8 +48,8 @@ export function recordCommitments(
       said_at: o.said_at,
       item_id: o.item_id ?? null,
       task_id: taskIds[i] ?? null,
-    }).id,
-  );
+    }).id;
+  });
 }
 
 /**
@@ -61,6 +67,12 @@ export function linkOrCreate(store: Store, c: CommitmentInput, taskSource = "mac
   }
   // A task with nearly the same title may exist without a commitment (e.g. from screen capture).
   let taskId = c.task_id ?? null;
+  if (!taskId && c.source !== "manual") {
+    // Old, scam or report-only: remember the commitment, but it makes no task.
+    const src = c.source === "mail" ? "gmail" : c.source === "sweep" ? "bootstrap" : c.source;
+    const a = admit({ title: c.text, notes: c.evidence ?? null, due_at: cleanDue(c.due_at), source: src, said_at: c.said_at, sender: c.who ?? null }, new Date());
+    if (!a.ok) return store.memory.addCommitment({ ...c, due_at: cleanDue(c.due_at), task_id: null });
+  }
   if (!taskId) {
     const t = store.openTasks().find((x) => jaccard(x.title, c.text) >= 0.6);
     taskId =

@@ -3,6 +3,8 @@ import type Database from "better-sqlite3";
 import type { Store, Task } from "../db.js";
 import type { Alerts } from "../sync/alerts.js";
 import { closeWithEvidence, isVetoed } from "../completion/store.js";
+import { admit } from "./intake.js";
+import { redactCodes } from "./noise.js";
 import {
   type Comparison,
   compare,
@@ -131,6 +133,15 @@ export function keepTask(store: Store, id: number, now: Date): boolean {
   setAuto(store, id, "kept", "kept by hand", now);
   // It stands on its own again, so its merges no longer apply (and can't be "undone" later).
   store.db.prepare(`UPDATE task_merges SET undone_at=? WHERE from_id=? AND undone_at IS NULL`).run(now.toISOString(), id);
+  return true;
+}
+
+/** "Not important" from the app: dropped, with the reason kept so it shows under Tidied away. */
+export function dropByHand(store: Store, id: number, now: Date): boolean {
+  ensureSchema(store.db);
+  if (!store.getTask(id)) return false;
+  store.setTaskStatus(id, "dropped");
+  setAuto(store, id, "user", "you said it's not important", now);
   return true;
 }
 
@@ -729,6 +740,7 @@ export interface CleanupResult {
     reasons: string[];
   }>;
   expired?: ExpireResult;
+  relevance?: RelevanceResult;
 }
 
 /**
@@ -894,7 +906,9 @@ export function cleanup(
       const subject = t.title.replace(FOLLOW_UP_WORDS, " ");
       if (closeOnEvidence(store, subject, t.notes ?? "", now, t.id) !== null) res.closed++;
     }
-    // 5. Expire.
+    // 5. Things that should never have been tasks (old chats, scams, codes, windows that closed).
+    res.relevance = relevanceSweep(store, now);
+    // 6. Expire.
     res.expired = expire(store, now);
     res.dropped = res.expired.expired.length + res.expired.stale.length;
   };
@@ -938,4 +952,60 @@ export class TaskHygiene {
     }
     scanEvidence(this.store, t);
   }
+}
+
+export interface RelevanceResult {
+  dropped: Array<{ id: number; title: string; auto: string; reason: string }>;
+  redacted: number;
+}
+
+const CHAT = new Set(["whatsapp", "imessage"]);
+/** A window that shuts at its date: assessments, entries, "if needed" contacts, link expiry. */
+const HARD_WINDOW =
+  /\b(assessment|online test|survey|challenge|enter:?|entries|closes?|if needed|link (will )?expires?|verify .{0,30}email|apply:?|application|registration|deadline)\b/i;
+
+/**
+ * Drops open tasks that should never have been made, by today's rules: a chat task whose message
+ * was days old when it was read, a scam text, a receipt or delivery note, a one-time code, and a
+ * hard window (an assessment, entry or "contact them if needed") that closed over two days ago.
+ * QMplus and kept tasks are never touched; POST /tasks/:id/keep brings one back.
+ * Also hides any PIN or code digits left in titles. Idempotent.
+ */
+export function relevanceSweep(store: Store, now: Date): RelevanceResult {
+  ensureSchema(store.db);
+  const out: RelevanceResult = { dropped: [], redacted: 0 };
+  const hasCommitments = Boolean(
+    store.db.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name='commitments'`).get(),
+  );
+  const saidAt = (id: number): string | null =>
+    hasCommitments
+      ? ((store.db.prepare(`SELECT MIN(said_at) AS s FROM commitments WHERE task_id=?`).get(id) as { s: string | null } | undefined)?.s ?? null)
+      : null;
+  for (const t of store.openTasks()) {
+    if (isProtected(t.source) || isKept(store, t.id)) continue;
+    const drop = (auto: string, reason: string) => {
+      store.setTaskStatus(t.id, "dropped");
+      setAuto(store, t.id, auto, reason, now);
+      out.dropped.push({ id: t.id, title: t.title, auto, reason });
+    };
+    // Judged as it would have been the moment it was made.
+    const made = new Date(t.created_at);
+    const said = CHAT.has(t.source) ? saidAt(t.id) : null;
+    const a = admit({ title: t.title, notes: t.notes, due_at: t.due_at, source: t.source, said_at: said }, made);
+    if (!a.ok) {
+      drop(a.reason, a.detail);
+      continue;
+    }
+    const f = features(t);
+    if (t.due_at && !isCoursework(t, f) && HARD_WINDOW.test(t.title) && now.getTime() - Date.parse(t.due_at) > 2 * DAY) {
+      drop("passed", "the window closed");
+      continue;
+    }
+    const clean = redactCodes(t.title);
+    if (clean !== t.title) {
+      store.db.prepare(`UPDATE tasks SET title=? WHERE id=?`).run(clean, t.id);
+      out.redacted++;
+    }
+  }
+  return out;
 }

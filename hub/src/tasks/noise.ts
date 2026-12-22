@@ -55,7 +55,7 @@ export type NoiseKind = "delivery" | "receipt" | "passcode" | "statement" | "mar
 const KINDS: Array<[NoiseKind, RegExp]> = [
   ["passcode", /(\b(verification|security|one[- ]time|sign[- ]?in|login|sudo|confirmation)\s+code\b|\bpasscode\b|\botp\b|\btemporary pin\b|\bpin\b.{0,20}\d{4,}|\b\d{6}\b is your|인증번호|인증 코드)/i],
   ["delivery", /(order'?s? in the kitchen|out for delivery|has been delivered|was delivered|parcel (is )?(on its way|due|delivered)|delivered to your|your (parcel|package|order) (has|is) (been )?(shipped|dispatched|on its way)|tracking number|배송|배달)/i],
-  ["receipt", /(\breceipt\b|order confirm|payment (proof|received|confirmation)|thanks for your (order|purchase)|your (e-?)?tickets?\b|invoice #|영수증|결제 완료)/i],
+  ["receipt", /(your receipt|receipt (for|from)|order confirm|payment (proof|received|confirmation)|thanks for your (order|purchase)|your (e-?)?tickets?\b|invoice #|영수증|결제 완료)/i],
   ["statement", /(monthly statement|statement is ready|거래내역|이용내역|월간|transaction history|credit (report|score) update)/i],
   ["marketing", /(광고|% off|\bsale\b|newsletter|unsubscribe|special offer|limited time|welcome to\b|you('| a)re invited to (try|join)|new features?)/i],
   ["policy", /(privacy (policy|notice)|terms (of service|and conditions)|개인정보.{0,6}(방침|개정)|policy (update|change))/i],

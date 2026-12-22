@@ -1,3 +1,4 @@
+import { noiseKind, scamScore } from "../../tasks/noise.js";
 import type Database from "better-sqlite3";
 import { hourIn, minutesIn, dayIn } from "../../tz.js";
 import type { Fact, FactSource } from "../sink.js";
@@ -199,7 +200,9 @@ export function loopsAndCommitments(db: Database.Database, o: DeriveOptions): Fa
     const days = ago(o.now, r.at);
     if (m.bulk) continue;
     const text = `${r.title ?? ""} ${r.snippet ?? ""}`;
-    if (r.direction === "in" && m.to_me && days >= 1 && days <= 60 && ASK.test(text)) {
+    // Deliveries, receipts, codes, statements and no-reply senders never wait on a reply.
+    const noReply = /(no-?reply|do-?not-?reply|notifications?@|mailer@|info@|news@)/i.test(r.who ?? "");
+    if (r.direction === "in" && m.to_me && days >= 1 && days <= 21 && ASK.test(text) && !noReply && !noiseKind(text) && scamScore(text, r.who) < 3) {
       const repliedBefore = (db.prepare(`SELECT COUNT(*) n FROM sweep_records WHERE source='gmail' AND thread=? AND direction='out'`).get(r.thread) as { n: number }).n > 0;
       out.push({
         kind: "open_loop",

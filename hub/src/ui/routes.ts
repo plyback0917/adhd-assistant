@@ -11,7 +11,10 @@ import { buildTimeline } from "../activity/timeline.js";
 import { dayBounds, dayIn, minutesIn } from "../tz.js";
 import type { BreakdownEngine } from "../breakdown/engine.js";
 import { isPastAppointment } from "../breakdown/classify.js";
-import { priorityScore, weightOf } from "../breakdown/priority.js";
+import { groupByTier, rank } from "../priority/index.js";
+import { loadRankInput } from "../priority/load.js";
+import { buildBriefing } from "../priority/briefing.js";
+import { ensureSchema } from "../tasks/hygiene.js";
 import { type PlanStore, type StoredPlan, parsePlan } from "./plan.js";
 import type { FocusStore } from "../focus/store.js";
 import { doneToday, sessionView } from "../focus/routes.js";
@@ -117,29 +120,26 @@ export function buildToday(deps: UiDeps, skip: ReadonlySet<number> = new Set()) 
   // One focus task: what it saw you working on, else the plan's first must-do, else the nearest deadline.
   // Tasks set aside with "Not now" are left out of the focus choice (they stay in the plan).
   const open = new Map(tasks.filter((x) => !skip.has(x.id) && !isPastAppointment(x, t)).map((x) => [x.id, x]));
+  const ranked = rank(tasks, loadRankInput(store, t, tz));
+  const rankOf = new Map(ranked.map((r) => [r.id, r]));
   let focusId: number | null = null;
   let focusWhy: "doing" | "plan" | "due" | null = null;
   if (guess?.task_id && open.has(guess.task_id) && guess.confidence >= config.guessAskBelow) {
     focusId = guess.task_id;
     focusWhy = "doing";
   } else {
-    // Rank by grade weight and deadline. Deadlines more than a week gone are probably stale
-    // (old imports), so they never become the focus. Today's plan only wins when its first
-    // must-do is close to the top score, so a model slip can't put a 3% item over a 40% one.
-    // Heavy pieces (20% or more) stay in the running for two weeks, since late submission may still count.
-    const staleBefore = (x: Task) => t.getTime() - ((weightOf(x) ?? 0) >= 20 ? 14 : 7) * 86400_000;
-    const ranked = [...open.values()]
-      .filter((x) => x.due_at && Date.parse(x.due_at) >= staleBefore(x))
-      .map((x) => ({ x, score: priorityScore(x, t) }))
-      .sort((a, b) => b.score - a.score);
-    const best = ranked[0];
+    // The priority engine's top pick (never a closed window or a long-stale item). Today's plan
+    // only wins when its first must-do is close to that score, so a model slip can't put a 3%
+    // item over a 40% one.
+    const candidates = ranked.filter((r) => open.has(r.id) && r.tier !== "quiet" && r.tier !== "later");
+    const best = candidates[0];
     const fromPlan = plan?.today.find((i) => i.task_id && open.has(i.task_id));
-    const planScore = fromPlan ? ranked.find((r) => r.x.id === fromPlan.task_id)?.score ?? 0 : 0;
+    const planScore = fromPlan ? candidates.find((r) => r.id === fromPlan.task_id)?.score ?? 0 : 0;
     if (fromPlan && best && planScore >= 0.6 * best.score) {
       focusId = fromPlan.task_id;
       focusWhy = "plan";
     } else if (best) {
-      focusId = best.x.id;
+      focusId = best.id;
       focusWhy = "due";
     }
   }
@@ -149,6 +149,8 @@ export function buildToday(deps: UiDeps, skip: ReadonlySet<number> = new Set()) 
     ? {
         ...focusTask,
         why: focusWhy,
+        reason: rankOf.get(focusTask.id)?.why ?? null,
+        title_short: rankOf.get(focusTask.id)?.title_short ?? focusTask.title,
         first_step: focusPlan?.first_step ?? null,
         resume: store.latestResumePoint(focusTask.id),
         breakdown: deps.breakdowns ? deps.breakdowns.view(focusTask, t) : null,
@@ -187,6 +189,20 @@ export function buildToday(deps: UiDeps, skip: ReadonlySet<number> = new Set()) 
   const session = running && deps.focus ? sessionView({ store, focus: deps.focus }, running, t) : null;
   const quiet = Boolean(session && !session.on_break);
 
+  const shownFocus = focusId;
+  const upNext = ranked.filter((r) => r.id !== shownFocus && !skip.has(r.id) && (r.tier === "now" || r.tier === "today" || r.tier === "week")).slice(0, 2);
+  const briefing = buildBriefing({
+    now: t,
+    tz,
+    name: config.ownerName || null,
+    nowOn: nowOn ? { title: nowOn.title, ends_at: nowOn.ends_at } : null,
+    next: upcoming ? { title: upcoming.title, starts_at: upcoming.starts_at!, location: upcoming.location } : null,
+    transition: nextTransition(store, t),
+    // The focus card leads, so the briefing names the same one thing.
+    ranked: focusId ? [...ranked.filter((r) => r.id === focusId).map((r) => ({ ...r, tier: "now" as const })), ...ranked.filter((r) => r.id !== focusId && r.tier !== "now")] : ranked,
+    tidied: tidiedSince(store, new Date(t.getTime() - 86400_000)).length > 0,
+  });
+
   return {
     now: t.toISOString(),
     app_version: appVersion(),
@@ -204,6 +220,8 @@ export function buildToday(deps: UiDeps, skip: ReadonlySet<number> = new Set()) 
       confidence: guess.confidence,
     },
     focus,
+    briefing,
+    up_next: upNext,
     now_on: nowOn ? shape(nowOn) : null,
     next: upcoming ? shape(upcoming) : null,
     plan,
@@ -224,6 +242,30 @@ export function buildToday(deps: UiDeps, skip: ReadonlySet<number> = new Set()) 
   };
 }
 
+/** Tasks the clean-up let go of since a time, with its reason, newest first. */
+export function tidiedSince(store: Store, since: Date) {
+  ensureSchema(store.db);
+  return store.db
+    .prepare(
+      `SELECT t.id, t.title, t.source, t.due_at, m.auto, m.auto_reason, m.auto_at FROM tasks t JOIN task_meta m ON m.task_id=t.id
+       WHERE t.status='dropped' AND m.auto IN ('old_source','scam','transactional','credential','passed','expired','stale','user') AND m.auto_at >= ?
+       ORDER BY m.auto_at DESC LIMIT 40`,
+    )
+    .all(since.toISOString()) as Array<{ id: number; title: string; source: string; due_at: string | null; auto: string; auto_reason: string | null; auto_at: string }>;
+}
+
+/** Everything open, ranked and grouped: the To do screen. */
+export function buildPriorities(deps: Pick<UiDeps, "store" | "now">) {
+  const t = deps.now();
+  const tz = config.timezone;
+  const ranked = rank(deps.store.openTasks(), loadRankInput(deps.store, t, tz));
+  return {
+    at: t.toISOString(),
+    ...groupByTier(ranked),
+    tidied: tidiedSince(deps.store, new Date(t.getTime() - 14 * 86400_000)).map((x) => ({ id: x.id, title: x.title, why: x.auto_reason ?? x.auto, at: x.auto_at })),
+  };
+}
+
 export function registerUiRoutes(app: FastifyInstance, deps: UiDeps) {
   const { store } = deps;
   const id = (req: { params: unknown }) => Number((req.params as { id: string }).id);
@@ -237,6 +279,8 @@ export function registerUiRoutes(app: FastifyInstance, deps: UiDeps) {
     return buildToday(deps, new Set(skip));
   });
 
+  app.get("/priorities", async () => buildPriorities(deps));
+
   // Write a new plan in the background; the app shows it on its next /today poll.
   app.post("/plan/refresh", async () => {
     deps.refreshPlan(true);
@@ -247,6 +291,9 @@ export function registerUiRoutes(app: FastifyInstance, deps: UiDeps) {
   app.post("/tasks/:id/reopen", async (req, reply) => {
     if (!store.getTask(id(req))) return reply.code(404).send({ error: "no such task" });
     store.setTaskStatus(id(req), "open");
+    // Undoing "Not important" also lifts that mark.
+    ensureSchema(store.db);
+    store.db.prepare(`UPDATE task_meta SET auto=NULL, auto_reason=NULL WHERE task_id=? AND auto='user'`).run(id(req));
     return { ok: true };
   });
   app.post("/alerts/:id/unseen", async (req) => {
