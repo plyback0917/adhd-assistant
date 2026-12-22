@@ -3,6 +3,8 @@ import type { Store } from "../db.js";
 import type { TriageResult } from "./triage.js";
 import { closeOnEvidence, resolveTask } from "../tasks/hygiene.js";
 import { detectSubmission, isFormField } from "../tasks/match.js";
+import { admit } from "../tasks/intake.js";
+import { redactCodes } from "../tasks/noise.js";
 
 /** Lowercase, drop punctuation and filler so "Send Sam the slides." and "send sam slides" match. */
 export function normaliseTitle(title: string): string {
@@ -34,12 +36,22 @@ export function cleanDue(raw: string | null | undefined): string | null {
 export function applyTriage(
   store: Store,
   t: TriageResult,
-  origin: { source: string; refBase?: string; url?: string | null; now?: Date },
+  origin: { source: string; refBase?: string; url?: string | null; now?: Date; said_at?: string | null; sender?: string | null },
 ): number[] {
   const now = origin.now ?? new Date();
+  // Old messages, scams, receipts and one-time codes never become tasks. Filtered in place so
+  // callers that pair result.tasks with the returned ids stay aligned. The ref index stays the
+  // task's original position so a message keeps the same keys on a re-read.
+  const kept: Array<{ task: TriageResult["tasks"][number]; i: number }> = [];
+  t.tasks.forEach((task, i) => {
+    const a = admit({ title: task.title, notes: task.evidence, due_at: cleanDue(task.due_at), source: origin.source, said_at: origin.said_at, sender: origin.sender }, now);
+    if (!a.ok) return;
+    kept.push({ task: { ...task, title: redactCodes(task.title), evidence: redactCodes(task.evidence ?? ""), due_at: a.due_at }, i });
+  });
+  t.tasks = kept.map((k) => k.task);
   // Three or more web-form questions from one screen are a form being filled in, not tasks.
   const formBurst = t.tasks.filter((task) => isFormField({ title: task.title, source: origin.source, notes: task.evidence, due_at: task.due_at })).length >= 3;
-  const ids = t.tasks.map((task, i) => {
+  const ids = kept.map(({ task, i }) => {
     const incoming = {
       title: task.title,
       due_at: cleanDue(task.due_at),

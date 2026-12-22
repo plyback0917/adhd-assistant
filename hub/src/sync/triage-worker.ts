@@ -22,14 +22,15 @@ export async function drainMailTriage(
     const result = await llm
       .triage(
         { source: "gmail", occurred_at: item.occurred_at, app: "Gmail", window: item.title, url: item.url, text },
-        now().toISOString(),
+        // "Tomorrow" in a mail means the day after it was sent.
+        item.occurred_at,
       )
       .catch(() => null);
     // Mark it either way so one bad message never blocks the queue.
     store.setItemTriage(item.id, result ?? { error: "triage failed" });
     done++;
     if (!result) continue;
-    const ids = applyTriage(store, result, { source: "gmail", refBase: `gmail:${item.ext_id}`, url: item.url });
+    const ids = applyTriage(store, result, { source: "gmail", refBase: `gmail:${item.ext_id}`, url: item.url, now: now(), said_at: item.occurred_at, sender: item.sender });
     // Mail asks things of Scott: remember who asked, linked to the same tasks.
     recordCommitments(store, result.tasks, ids, {
       source: "mail",

@@ -11,7 +11,9 @@ import type { ChatMessage, ChatReader } from "./readers.js";
 const BATCH = 300;
 const MAX_CALLS_PER_POLL = 6;
 const TRANSCRIPT_MESSAGES = 12;
-const FIRST_RUN_DAYS = 14;
+const FIRST_RUN_DAYS = 3;
+/** Only messages this recent can make a task; older ones are context for the model only. */
+const FRESH_MS = 72 * 3600_000;
 const QUOTE = 160;
 
 /** Times, days and dates: "at 7", "tomorrow", "Fri", "12/1", "내일". */
@@ -61,6 +63,7 @@ export function messagesConnector(reader: ChatReader, d: MessagesDeps): Connecto
   const id = `mac.${reader.source}`;
   const cursorKey = `${id}.cursor`;
   const statKey = `${id}.stat`;
+  const doneKey = `${id}.done`;
   return {
     id,
     intervalMs: d.intervalMs,
@@ -116,8 +119,13 @@ export function messagesConnector(reader: ChatReader, d: MessagesDeps): Connecto
         byChat.get(m.chat)!.push(m);
       }
       const recentCutoff = ctx.now().getTime() - 3 * 86400_000;
+      // Last message already read by the model, per chat, so a chat is never read twice for the
+      // same messages (before this, stopping early re-read the same newest chats every poll).
+      const done: Record<string, number> = JSON.parse(store.getState(doneKey) ?? "{}");
+      const fresh = (m: ChatMessage) => ctx.now().getTime() - Date.parse(m.at) <= FRESH_MS;
       const chats = [...byChat.values()]
-        .filter((list) => list.some(hasCue))
+        // Something new, recent and worth reading: old rows that turn up late (history sync) are skipped.
+        .filter((list) => list.some((m) => m.pk > (done[m.chat] ?? -1) && fresh(m) && hasCue(m)))
         // In groups, only when he took part or someone talked to him.
         .filter((list) => !list[0].group || list.some((m) => m.fromMe || (d.me && m.text.toLowerCase().includes(d.me.toLowerCase()))))
         .sort((a, b) => b[b.length - 1].at.localeCompare(a[a.length - 1].at));
@@ -142,7 +150,8 @@ export function messagesConnector(reader: ChatReader, d: MessagesDeps): Connecto
         try {
           result = await d.llm.triage(
             { source: reader.source, occurred_at: last.at, app: reader.label, window: `${reader.label} chat with ${last.chatName}`, url: null, text },
-            ctx.now().toISOString(),
+            // Relative times ("tomorrow", "at 4") mean from when it was said.
+            last.at,
           );
         } catch (err) {
           // Model down: leave the cursor before this chat so it's read again next time.
@@ -151,9 +160,16 @@ export function messagesConnector(reader: ChatReader, d: MessagesDeps): Connecto
           break;
         }
         handled.add(last.chat);
+        done[last.chat] = last.pk;
+        store.setState(doneKey, JSON.stringify(done));
         if (!result || !result.tasks.length) continue;
-        result.tasks = result.tasks.map((t) => ({ ...t, evidence: t.evidence.slice(0, QUOTE) }));
-        const ids = applyTriage(store, result, { source: reader.source, refBase: last.ref, now: ctx.now() });
+        // A task quoting an old message in the transcript (context only) is not made.
+        const saidAt = (q: string) => recent.find((m) => q && m.text.includes(q.slice(0, 40)))?.at ?? last.at;
+        result.tasks = result.tasks
+          .filter((t) => fresh({ at: saidAt(t.evidence) } as ChatMessage))
+          .map((t) => ({ ...t, evidence: t.evidence.slice(0, QUOTE) }));
+        if (!result.tasks.length) continue;
+        const ids = applyTriage(store, result, { source: reader.source, refBase: last.ref, now: ctx.now(), said_at: last.at, sender: last.sender ?? last.chatName });
         tasks += ids.length;
         // Whose words made the task: his own ("I'll send it") is a promise, anyone else's is a request.
         const mine = (q: string) => recent.some((m) => m.fromMe && q && m.text.includes(q.slice(0, 40)));

@@ -356,7 +356,7 @@ export function buildServer(store = openDb(config.dbPath), llm: Llm = defaultLlm
         .then((t) => {
           if (!t) return;
           store.setTriage(id, t);
-          applyTriage(store, t, { source: e.source, url: e.url ?? null, now: now() });
+          applyTriage(store, t, { source: e.source, url: e.url ?? null, now: now(), said_at: e.occurred_at });
         })
         .catch((err) => app.log.error({ err, id }, "triage failed"));
     }

@@ -166,7 +166,7 @@ export function registerActivityRoutes(app: FastifyInstance, { store, llm, alert
       .triage(event, now().toISOString())
       .then((t) => {
         if (!t) return;
-        const ids = applyTriage(store, t, { source: "mac.speech", url: null });
+        const ids = applyTriage(store, t, { source: "mac.speech", url: null, now: now(), said_at: batch[0].at });
         // Things said out loud are promises Scott made; remember them as commitments too.
         recordCommitments(store, t.tasks, ids, { source: "speech", direction: "promised", said_at: batch[0].at });
       })
